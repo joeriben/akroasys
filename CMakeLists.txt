@@ -218,6 +218,50 @@ if(T5YNTH_CLAP_FORMAT)
         GIT_TAG        54b3c3268ab6721a7afeef813c9e1ce43a3d0fcd
     )
     FetchContent_MakeAvailable(clap_juce_extensions)
+
+    # Two things in the wrapper are changed, by
+    # third_party/clap-juce-extensions.patch:
+    #
+    # - Its echo guard, supressParameterChangeMessages, keeps a parameter change
+    #   the host sent from being sent straight back to the host, and the echo
+    #   it stops happens on the thread that set the guard, inside the same call.
+    #   As shipped the guard is one flag per plug-in instance, so while the
+    #   audio thread applies host automation it also swallows a change that
+    #   ANOTHER thread announces in that moment - an edit on the message thread,
+    #   a MIDI-controller move announced off the audio thread
+    #   (src/ParamHandoff.h) - and the host never hears of it. It now holds the
+    #   ID of the thread that raised it and silences that thread only, which is
+    #   what JUCE's own VST3 and AU wrappers do with theirs
+    #   (inParameterChangedCallback). An ID rather than their thread_local,
+    #   because the first touch of a thread_local on macOS allocates, and the
+    #   guard is raised on the audio thread.
+    # - Its destructor deletes the processor before the wrapper's own members,
+    #   as JUCE's AU wrapper does. The wrapper never calls releaseResources, and
+    #   the processor's parameter-announcing thread runs until the processor's
+    #   destructor joins it; with the shipped order that thread could still be
+    #   inside the wrapper's listener while its parameter maps and event queue
+    #   were being destroyed.
+    #
+    # Applied at configure time and idempotent; a pin bump it no longer applies
+    # to stops the configure instead of shipping without it.
+    find_package(Git REQUIRED)
+    set(_clap_patch "${CMAKE_CURRENT_SOURCE_DIR}/third_party/clap-juce-extensions.patch")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${_clap_patch}"
+        WORKING_DIRECTORY "${clap_juce_extensions_SOURCE_DIR}"
+        RESULT_VARIABLE _clap_patch_present
+        OUTPUT_QUIET ERROR_QUIET)
+    if(NOT _clap_patch_present EQUAL 0)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply "${_clap_patch}"
+            WORKING_DIRECTORY "${clap_juce_extensions_SOURCE_DIR}"
+            RESULT_VARIABLE _clap_patch_result
+            ERROR_VARIABLE _clap_patch_error)
+        if(NOT _clap_patch_result EQUAL 0)
+            message(FATAL_ERROR "third_party/clap-juce-extensions.patch does not apply to the "
+                                "pinned clap-juce-extensions: ${_clap_patch_error}")
+        endif()
+    endif()
 endif()
 
 # The instrument is called akróasys (ASCII: akroasys). T5ynth was its name up to
