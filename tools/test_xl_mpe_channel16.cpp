@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -518,6 +519,16 @@ int main()
         return juce::MidiMessage::controllerEvent (channel, number, v);
     };
     const auto gain = [&] { return proc->getVoiceManager().performanceOutputGain(); };
+    // A learn is finished on the message thread. True once paramId is bound to `number`
+    // for the device the CC came from.
+    const auto learn = [&] (const char* paramId, const juce::MidiMessage& from, int number, bool byTheXl)
+    {
+        proc->startMidiLearn (paramId);
+        rig.send (from);
+        for (int i = 0; i < 40 && proc->findBoundCc (paramId, byTheXl) != number; ++i)
+            CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.01, false);
+        return proc->findBoundCc (paramId, byTheXl) == number;
+    };
     const auto allParams = [&]
     {
         std::vector<float> values;
@@ -579,12 +590,17 @@ int main()
         rig.leaveEchoWindow();
         for (const auto& [number, paramId] : moved)
         {
-            rig.send (cc (1, number, 20));
+            rig.send (cc (16, number, 20));
             const float low = value (paramId);
-            rig.send (cc (1, number, 100));
+            rig.send (cc (16, number, 100));
             char what[80];
-            std::snprintf (what, sizeof (what), "CC %d drives %s", number, paramId);
+            std::snprintf (what, sizeof (what), "CC %d on the XL's channel drives %s", number, paramId);
             check (value (paramId) > low, what);
+
+            const float set = value (paramId);
+            rig.send (cc (1, number, 20));
+            std::snprintf (what, sizeof (what), "CC %d on channel 1 is another device's", number);
+            check (value (paramId) == set, what);
         }
 
         const auto before = allParams();
@@ -621,6 +637,112 @@ int main()
         }
     }
 
+    std::printf ("[24a] with the DAW port a learn answers the device it was learned from\n");
+    {
+        check (learn ("mod1_amount", cc (16, 3, 64), 3, true), "the XL's CC 3 is learned as the XL's");
+        check (proc->findBoundCc ("mod1_amount", false) == -1, "and not as another device's");
+        rig.send (cc (16, 3, 20));
+        const float low = value ("mod1_amount");
+        rig.send (cc (2, 3, 100));
+        check (value ("mod1_amount") == low, "another device's CC 3 leaves it alone");
+        rig.send (cc (16, 3, 100));
+        check (value ("mod1_amount") > low, "the XL's CC 3 moves it");
+
+        check (learn ("mod2_amount", cc (2, 3, 64), 3, false), "another device's CC 3 is learned as its own");
+        rig.send (cc (2, 3, 20));
+        const float low2 = value ("mod2_amount");
+        const float xlSet = value ("mod1_amount");
+        rig.send (cc (2, 3, 100));
+        check (value ("mod2_amount") > low2 && value ("mod1_amount") == xlSet,
+               "it moves what it learned, not the XL's");
+        const float keySet = value ("mod2_amount");
+        rig.send (cc (16, 3, 20));
+        check (value ("mod1_amount") < xlSet && value ("mod2_amount") == keySet,
+               "and the XL's CC 3 still moves its own");
+
+        rig.send (cc (16, 10, 20));
+        const float mixLow = value ("delay_mix");
+        check (learn ("mod2_amount", cc (16, 10, 64), 10, true), "the XL's fader on CC 10 is learned over its layout");
+        check (proc->findBoundCc ("mod2_amount", false) == 3, "and the other device keeps its own");
+        rig.send (cc (16, 10, 20));
+        const float amountLow = value ("mod2_amount");
+        rig.send (cc (16, 10, 100));
+        check (value ("mod2_amount") > amountLow && value ("delay_mix") == mixLow,
+               "it drives the learn, not Delay Mix");
+
+        const auto json = proc->exportJsonPreset();
+        proc->clearAllCcMappings();
+        check (proc->importJsonPreset (json), "a preset with both reloads");
+        check (proc->findBoundCc ("mod1_amount", true) == 3 && proc->findBoundCc ("mod2_amount", true) == 10
+                   && proc->findBoundCc ("mod2_amount", false) == 3 && proc->findBoundCc ("mod1_amount", false) == -1,
+               "each binding comes back to its device");
+
+        proc->clearCcMapping (10, true);
+        rig.send (cc (16, 10, 20));
+        const float lowMix = value ("delay_mix");
+        rig.send (cc (16, 10, 100));
+        check (value ("delay_mix") > lowMix, "cleared, Delay Mix is back on the fader");
+        check (proc->findBoundCc ("mod2_amount", false) == 3, "and clearing the XL's leaves the other's");
+
+        auto root = juce::JSON::parse (json);
+        const auto legacyPreset = [&] (const std::vector<std::pair<int, juce::String>>& entries)
+        {
+            juce::Array<juce::var> legacy;
+            for (const auto& [number, paramId] : entries)
+            {
+                juce::DynamicObject::Ptr entry = new juce::DynamicObject();
+                entry->setProperty ("cc", number);
+                entry->setProperty ("param", paramId);
+                legacy.add (entry.get());
+            }
+            root.getDynamicObject()->setProperty ("ccMappings", legacy);
+            return proc->importJsonPreset (juce::JSON::toString (root));
+        };
+        std::vector<std::pair<int, juce::String>> withLayout;
+        for (const auto& b : LaunchControlXLLeds::kPage1)   // Row 2 in its pre-fix swapped form
+            withLayout.push_back ({ b.cc, (b.cc >= 21 && b.cc <= 28) ? LaunchControlXLLeds::paramIdForCc (b.cc + 8)
+                                                                     : b.paramId });
+        withLayout.push_back ({ 3, "mod2_amount" });
+        withLayout.push_back ({ 74, "osc_scan" });
+        check (legacyPreset (withLayout), "a preset from before bindings knew their device");
+        check (proc->findBoundCc ("delay_mix", false) == -1
+                   && proc->findBoundCc (LaunchControlXLLeds::paramIdForCc (21), false) == -1
+                   && proc->findBoundCc (LaunchControlXLLeds::paramIdForCc (29), false) == -1,
+               "the XL's layout written into it binds no other device");
+        check (proc->findBoundCc ("mod2_amount", false) == 3 && proc->findBoundCc ("mod2_amount", true) == -1,
+               "and a learn in it is another device's");
+        check (proc->findBoundCc ("osc_scan", false) == 74, "also one on a CC the XL's extension uses");
+        const float set = value ("delay_mix");
+        rig.send (cc (2, 10, 0));
+        rig.send (cc (2, 10, 127));
+        check (value ("delay_mix") == set, "another device's CC 10 leaves Delay Mix alone");
+
+        check (legacyPreset ({ { 10, "delay_mix" }, { 3, "mod2_amount" } }), "an old preset with one learn on a fader's pair");
+        check (proc->findBoundCc ("delay_mix", false) == 10, "keeps it: one pair is a learn, not the layout");
+        proc->clearAllCcMappings();
+
+        const juce::String row3 = LaunchControlXLLeds::paramIdForCc (29);
+        check (learn ("mod1_amount", cc (16, 93, 64 + 3), 29, true), "an XL encoder is learned under its own CC");
+        const float layoutSet = value (row3.toRawUTF8());
+        rig.send (cc (16, 93, 64 - 30));
+        const float down = value ("mod1_amount");
+        rig.send (cc (16, 93, 64 + 20));
+        check (value ("mod1_amount") > down && value (row3.toRawUTF8()) == layoutSet,
+               "turning it moves the learn, not the layout's parameter");
+        proc->clearCcMapping (29, true);
+
+        proc->startMidiLearn ("mod2_amount");
+        rig.send (cc (1, 45, 127));
+        rig.send (cc (1, 45, 0));
+        for (int i = 0; i < 20; ++i)
+            CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.01, false);
+        check (proc->findBoundCc ("mod2_amount", true) == -1 && proc->findBoundCc ("mod2_amount", false) == -1
+                   && proc->isMidiLearnActive(),
+               "an XL button keeps its function and the learn waits");
+        check (learn ("mod2_amount", cc (16, 4, 64), 4, true), "for a control that takes a binding");
+        proc->clearAllCcMappings();
+    }
+
     std::printf ("[25] on channel 7 the XL is talking about itself\n");
     {
         const auto before = allParams();
@@ -650,10 +772,14 @@ int main()
         rig.send (cc (16, 30, 100));
         check (value (row3Knob) > low, "CC 30 on channel 16 is still the knob");
 
+        const float duration = value ("gen_duration");
         rig.send (cc (1, 63, 20));
-        const float lowDuration = value ("gen_duration");
         rig.send (cc (1, 63, 100));
-        check (value ("gen_duration") > lowDuration, "CC 63 from another device still drives gen_duration");
+        check (value ("gen_duration") == duration, "CC 63 on channel 1 is another device's, not gen_duration");
+        rig.send (cc (16, 63, 20));
+        const float lowDuration = value ("gen_duration");
+        rig.send (cc (16, 63, 100));
+        check (value ("gen_duration") > lowDuration, "on channel 16 it is the XL's");
     }
 
     std::printf ("[26] a Custom Mode takes the faders off channel 16\n");
@@ -716,7 +842,7 @@ int main()
     std::printf ("[27b] a fader that loses the map to the message thread is no volume\n");
     {
         std::atomic<bool> stop { false };
-        std::thread gui ([&] { while (! stop.load()) (void) proc->getCcMappingCopy (7); });
+        std::thread gui ([&] { while (! stop.load()) (void) proc->getCcMappingCopy (7, true); });
         for (int i = 0; i < 400; ++i)
         {
             rig.send (cc (16, 7, 20));
@@ -783,11 +909,13 @@ int main()
             rig.send (cc (channel, number, 127));
         }
     }
-    rig.send (cc (7, 63, 20));
     {
+        rig.send (cc (1, 63, 20));
         const float low = value ("gen_duration");
         rig.send (cc (7, 63, 100));
-        check (value ("gen_duration") > low, "channel 7 is an ordinary channel here");
+        check (value ("gen_duration") == low, "channel 7 is another device's here, not a report");
+        rig.send (cc (1, 63, 100));
+        check (value ("gen_duration") > low, "channel 1 is the XL's");
     }
 
     std::printf ("[29] with no XL selected the pedals and controllers are the player's\n");
@@ -850,7 +978,8 @@ int main()
                 rig.send (cc (channel, number, 127));
             }
 
-        check (proc->getCcMappingCopy (7).paramId == "filter_cutoff", "the editor sees the fader's binding");
+        check (proc->getCcMappingCopy (7, true).paramId == "filter_cutoff", "the editor sees the fader's binding");
+        check (proc->getCcMappingCopy (7, false).param == nullptr, "and none for another device's CC 7");
 
         {
             int sounded = 0;
@@ -892,6 +1021,55 @@ int main()
         rig.send (juce::MidiMessage::noteOff (2, 60, (juce::uint8) 0));
         check (rig.voicesOn (60) == 0, "the XL's Mute/Select is no sostenuto");
         rig.send (fromXl (1, 66, 0));
+
+        for (const auto& [number, paramId, channels] :
+                 { std::tuple<int, const char*, std::vector<int>> { 10, "delay_mix", { 1, 9, 16 } },
+                   std::tuple<int, const char*, std::vector<int>> { 12, "master_vol", { 1, 9, 16 } },
+                   std::tuple<int, const char*, std::vector<int>> { 30, "mod2_decay", { 1, 9, 16 } },
+                   std::tuple<int, const char*, std::vector<int>> { 59, "inf_steps", { 1, 9, 16 } },
+                   std::tuple<int, const char*, std::vector<int>> { 74, "osc_scan", { 1 } } })
+            for (const int channel : channels)
+            {
+                char what[96];
+                const float set = value (paramId);
+                rig.send (cc (channel, number, 0));
+                rig.send (cc (channel, number, 127));
+                std::snprintf (what, sizeof (what), "another device's CC %d on channel %d leaves %s alone",
+                               number, channel, paramId);
+                check (value (paramId) == set, what);
+                rig.send (fromXl (channel, number, 20));
+                const float low = value (paramId);
+                rig.send (fromXl (channel, number, 100));
+                std::snprintf (what, sizeof (what), "the XL's CC %d on channel %d moves it", number, channel);
+                check (value (paramId) > low, what);
+            }
+
+        {
+            check (learn ("mod1_amount", cc (1, 10, 64), 10, false), "a keyboard knob is learned on CC 10");
+            check (proc->findBoundCc ("mod1_amount", true) == -1, "and not as the XL's");
+            const float mix = value ("delay_mix");
+            rig.send (cc (1, 10, 20));
+            const float low = value ("mod1_amount");
+            rig.send (cc (1, 10, 100));
+            check (value ("mod1_amount") > low && value ("delay_mix") == mix,
+                   "it drives what it was learned on, not the XL's Delay Mix");
+            const float amount = value ("mod1_amount");
+            rig.send (fromXl (16, 10, 20));
+            const float lowMix = value ("delay_mix");
+            rig.send (fromXl (16, 10, 100));
+            check (value ("delay_mix") > lowMix && value ("mod1_amount") == amount,
+                   "and the XL's fader on CC 10 still drives Delay Mix");
+            proc->clearCcMapping (10, false);
+
+            check (learn ("mod2_amount", fromXl (1, 3, 64), 3, true), "the XL's CC 3 is learned as the XL's");
+            rig.send (fromXl (1, 3, 20));
+            const float xlLow = value ("mod2_amount");
+            rig.send (cc (1, 3, 100));
+            check (value ("mod2_amount") == xlLow, "a keyboard's CC 3 on the same channel leaves it alone");
+            rig.send (fromXl (1, 3, 100));
+            check (value ("mod2_amount") > xlLow, "the XL's moves it");
+            proc->clearCcMapping (3, true);
+        }
 
         const auto before = allParams();
         rig.send (cc (16, 90, 70));
@@ -958,18 +1136,16 @@ int main()
         rig.send (cc (9, 11, 127));
     }
     {
-        rig.send (cc (7, 30, 20));
-        float low = value ("mod2_decay");
-        rig.send (cc (7, 30, 100));
-        check (value ("mod2_decay") > low, "a player's CC 30 on channel 7 is the knob on CC 30");
         rig.send (fromXl (7, 30, 20));
-        low = value ("mod2_decay");
+        const float low = value ("mod2_decay");
+        rig.send (cc (7, 30, 100));
+        check (value ("mod2_decay") == low, "a player's CC 30 on channel 7 is not the XL's knob");
         rig.send (fromXl (7, 30, 100));
         check (value ("mod2_decay") > low, "and what got past the router on channel 7 is a control too");
     }
     {
         std::atomic<bool> stop { false };
-        std::thread gui ([&] { while (! stop.load()) (void) proc->getCcMappingCopy (7); });
+        std::thread gui ([&] { while (! stop.load()) (void) proc->getCcMappingCopy (7, true); });
         int lost = 0, leaked = 0;
         for (int i = 0; i < 400; ++i)
         {
@@ -996,6 +1172,22 @@ int main()
     pedals ("the MIDI port, origins known");
 
     proc->closeMidiOutputDevice();
+    std::printf ("[31a] with no XL output its port keeps its learned bindings to itself\n");
+    {
+        check (learn ("mod1_amount", fromXl (16, 3, 64), 3, true), "the XL's CC 3 is learned as the XL's");
+        check (learn ("mod2_amount", cc (16, 3, 64), 3, false), "a keyboard's CC 3 as its own");
+        rig.send (fromXl (16, 3, 20));
+        rig.send (cc (16, 3, 20));
+        const float xlLow = value ("mod1_amount"), keyLow = value ("mod2_amount");
+        rig.send (cc (16, 3, 100));
+        check (value ("mod2_amount") > keyLow && value ("mod1_amount") == xlLow, "the keyboard moves its own");
+        rig.send (fromXl (16, 3, 100));
+        const float keySet = value ("mod2_amount");
+        check (value ("mod1_amount") > xlLow, "the XL moves its own");
+        rig.send (fromXl (16, 3, 20));
+        check (value ("mod2_amount") == keySet, "and not the keyboard's");
+        proc->clearAllCcMappings();
+    }
     rig.send (cc (1, 7, 127));
     proc->openMidiOutputDevice (silentId);
     rig.send (fromXl (1, 7, 20));

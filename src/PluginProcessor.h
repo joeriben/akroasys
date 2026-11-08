@@ -2317,22 +2317,28 @@ public:
 
     void startMidiLearn(const juce::String& paramId);
     void cancelMidiLearn();
-    void clearCcMapping(int cc);
+    /** A learned binding answers the device it was learned from: the Launch Control XL,
+     *  or every other device. `fromXl` names which of the two. */
+    void clearCcMapping(int cc, bool fromXl);
     void clearAllCcMappings();
-    /** Returns a copy of the mapping for the given CC (0–127). Thread-safe: acquires ccMappingLock_. */
-    CcMapping getCcMappingCopy(int cc) const;
-    /** Packed (seq << 32) | cc, bumped whenever an incoming mapped CC changes a param. The
-     *  editor polls this so the easy-mode ENV/LFO/Drift tab follows the hardware controller.
-     *  Lock-free; read seq from the high 32 bits, cc from the low 32. */
+    /** The binding a CC from that device reaches (0–127). Thread-safe: acquires ccMappingLock_. */
+    CcMapping getCcMappingCopy(int cc, bool fromXl) const;
+    /** Set on a CC number where it travels with the device it came from: in the low word
+     *  of getMidiTouchPacked(). */
+    static constexpr uint32_t kCcFromXl = 0x100u;
+    /** Packed (seq << 32) | cc | kCcFromXl-if-the-XL-sent-it, bumped whenever an incoming
+     *  mapped CC changes a param. The editor polls this so the easy-mode ENV/LFO/Drift tab
+     *  follows the hardware controller. Lock-free; seq in the high 32 bits. */
     uint64_t getMidiTouchPacked()   const noexcept { return midiTouchPacked_.load(std::memory_order_acquire); }
     bool isMidiLearnActive() const { return midiLearnActive.load(std::memory_order_relaxed); }
     /** The param waiting for a CC assignment. Message thread only. */
     const juce::String& getMidiLearnParamId() const { return midiLearnParamId; }
-    /** Search all mappings for one bound to paramId. Returns CC (0–127) or -1. Message thread only. */
-    int findBoundCc(const juce::String& paramId) const;
+    /** The CC that device has bound to paramId (0–127), or -1. Message thread only. */
+    int findBoundCc(const juce::String& paramId, bool fromXl) const;
 
     /** Fired on the message thread whenever MIDI Learn mode changes.
-     *  learning=true → learn started. learning=false, boundCc≥0 → CC was bound.
+     *  learning=true → learn started. learning=false, boundCc≥0 → CC was bound
+     *  (with kCcFromXl set when it was learned from the XL).
      *  learning=false, boundCc<0 → cancelled or aborted (no change to make). */
     std::function<void(bool learning, int boundCc)> onMidiLearnStateChanged;
 
@@ -2364,9 +2370,8 @@ public:
      *  layout, and (after a short delay) light the LEDs. Authoritative for the
      *  Page-1 CC range; bindings on other CCs are left untouched. */
     void applyXLDefaultBindings();
-    /** Overwrite ONLY the XL Page-1 CC bindings in ccMappings_ (no SysEx, no LED,
-     *  no DAW-mode handshake) — safe to call from any thread. Used to keep the XL
-     *  device bindings alive after a preset load wipes ccMappings_. */
+    /** Build the XL's device layer (xlDefaults_) from the fixed layout (no SysEx, no
+     *  LED, no DAW-mode handshake) — safe to call from any thread. */
     void populateXLDefaultBindings();
 
     // ── MIDI Clock Input ─────────────────────────────────────────────────────
@@ -2439,6 +2444,9 @@ private:
     void sendMidiOutputMessage(const juce::MidiMessage& msg);
     void sendLearnLed(bool learning, int boundCc);
     void lightXLLeds();   // send all Page-1 LED colours (DAW mode; deferred from XL Map)
+    static int xlBaseLedColour(int cc) noexcept;   // what lightXLLeds gives that control, -1 = dark
+    void showXlLearnLed(int cc, bool learned);      // the light of a control learned (or not) on the XL
+    void sendXlOutputMessage(const juce::MidiMessage& msg);   // sendMidiOutputMessage, only while the output is an XL
 
     // XL DAW-mode buttons (CC 37-52, ch1) → transport/actions. handleXLButtonPress
     // runs on the AUDIO thread (on a button press): it raises an atomic request and
@@ -2542,7 +2550,11 @@ private:
     std::atomic<bool>           xlAutoApplyReq_     { false };  // any→message: (re)apply XL bindings (port select / preset load)
 
     // ── MIDI CC Learn (internals) ────────────────────────────────────────────
-    std::array<CcMapping, 128> ccMappings_;   // user CC-learns + preset mappings (serialized in presets)
+    // Learned bindings, one table per device, both serialized in presets: what was learned
+    // from any device but the Launch Control XL, and what was learned from the XL. Each
+    // answers only the device it was learned from.
+    std::array<CcMapping, 128> ccMappings_;
+    std::array<CcMapping, 128> xlLearned_;
     // XL DEVICE layer — a separate binding table populated from the fixed Page-1 layout ONLY
     // while a Launch Control XL output is connected, and cleared when it disconnects. It is
     // NEVER serialized, so loading a preset (which replaces ccMappings_) cannot wipe the XL
@@ -2562,20 +2574,32 @@ private:
             || (channel == LaunchControlXLLeds::kStandaloneFaderChannel && ! inDawMode);
     }
 
-    // Resolve a CC to its active binding: the XL device layer wins on the controls it owns
-    // (populated only while an XL is connected), otherwise fall through to user/preset
-    // bindings. Caller must hold ccMappingLock_ (the audio thread holds the try-lock).
-    const CcMapping& resolveCcMapping (int cc, int channel, bool fromXl) const noexcept
+    // Whether the XL sent a controller, as far as the bindings go. The standalone knows the
+    // port a message came in on, whether or not the XL is also the output. A plugin host
+    // passes one stream without origin, so there only a selected XL output and its fader
+    // channels say so.
+    bool xlSentController (int channel, bool fromXlPort) const noexcept
     {
-        const auto& xl = xlDefaults_[static_cast<size_t>(cc)];
-        const bool anotherDevicesCc = LaunchControlXLLeds::isFaderSharedWithPlayers (cc)
-            && (LaunchControlXLLeds::midiSourcesKnown.load (std::memory_order_relaxed)
-                    ? ! fromXl : ! isXlFaderChannel (channel));
-        return xl.param != nullptr && ! anotherDevicesCc ? xl : ccMappings_[static_cast<size_t>(cc)];
+        return LaunchControlXLLeds::midiSourcesKnown.load (std::memory_order_relaxed)
+                   ? fromXlPort
+                   : xlOutputOpen_.load (std::memory_order_relaxed) && isXlFaderChannel (channel);
+    }
+
+    // Resolve a CC to its binding for the device that sent it. The XL reaches what was
+    // learned from it, and under that its device layer (populated only while an XL output
+    // is selected); every other device reaches what was learned from any of them, never
+    // the XL's.
+    // Caller must hold ccMappingLock_ (the audio thread holds the try-lock).
+    const CcMapping& resolveCcMapping (int cc, bool fromXl) const noexcept
+    {
+        const auto i = static_cast<size_t> (cc);
+        if (! fromXl)
+            return ccMappings_[i];
+        return xlLearned_[i].param != nullptr ? xlLearned_[i] : xlDefaults_[i];
     }
     mutable juce::SpinLock     ccMappingLock_;
     std::atomic<bool>          midiLearnActive { false };
-    std::atomic<int>           midiLearnTargetCc { -1 };  // audio thread writes, message thread reads
+    std::atomic<int>           midiLearnTargetCc { -1 };  // cc | kCcFromXl; audio thread writes, message thread reads
 
     // Easy-mode "tab follows controller": the audio thread records the last mapped
     // CC it applied; the editor's 30 Hz timer reads it (lock-free) and switches the

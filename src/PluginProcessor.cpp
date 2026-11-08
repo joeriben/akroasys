@@ -5646,7 +5646,8 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                     // ── External controller MIDI — real channels → full MPE ──
                     auto msg = (*midiIter).getMessage();
                     ++midiIter;
-                    // With no XL output its port is one more controller; only with one
+                    // With no XL output its port is one more controller to the pedals and
+                    // the GM handling (its learned bindings stay its own); only with one
                     // are its controllers a surface.
                     const bool fromXlPort = LaunchControlXLLeds::midiSourcesKnown.load(std::memory_order_relaxed)
                                          && LaunchControlXLLeds::takeXlMark(msg);
@@ -5814,6 +5815,8 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                         const bool sourcesKnown = LaunchControlXLLeds::midiSourcesKnown.load(std::memory_order_relaxed);
                         const bool maybeXl = sourcesKnown ? fromXl
                                                           : dawModeActive_.load(std::memory_order_relaxed);
+                        // Which device's bindings this CC reaches, and which a learn binds.
+                        const bool xlSent = xlSentController(channel, fromXlPort);
 
                         const bool consumedAsMpeRpn =
                             ! learning
@@ -5841,10 +5844,23 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                     xlInCustomMode_.store(false, std::memory_order_relaxed);
                             }
                         }
-                        else if (learning)
+                        else if (learning
+                                 && ! (maybeXl
+                                       && msg.getChannel() == 1
+                                       && ((cc >= 37 && cc <= 52) || cc == 116 || cc == 118)))
                         {
-                            // CC Learn intercept: signal the message thread with the CC number.
-                            midiLearnTargetCc.store(cc, std::memory_order_release);
+                            // (The XL's DAW-mode buttons keep their function — the branch
+                            // below takes them before any binding could — so a learn waits
+                            // for a control that can take one.)
+                            //
+                            // CC Learn intercept: signal the message thread with the CC number
+                            // and the device that sent it, which the binding will answer. An
+                            // XL encoder in relative mode sends its CC + 64, and the encoder
+                            // branch below looks its binding up under the CC itself.
+                            const int learnCc = (maybeXl && msg.getChannel() == 16 && cc >= 77 && cc <= 100)
+                                                    ? cc - 64 : cc;
+                            midiLearnTargetCc.store(learnCc | (xlSent ? static_cast<int>(kCcFromXl) : 0),
+                                                    std::memory_order_release);
                             triggerAsyncUpdate();
                         }
                         else if (consumedAsMpeRpn)
@@ -5855,11 +5871,12 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                         {
                             // MPE Timbre (Y / the slide axis) → per-note brightness on the
                             // voice(s) tagged with this MEMBER channel. Gated off the zone
-                            // MASTER channels on purpose: CC74 on ch1 is the generic
-                            // control-surface knob default (kExtMap → osc_scan), and MPE
-                            // timbre is always transmitted per-note on member channels, so
-                            // the channel cleanly separates the two meanings — a ch1 knob
-                            // keeps driving Scan, a LinnStrument slide drives brightness.
+                            // MASTER channels on purpose: there CC74 is an ordinary knob
+                            // (the XL's kExtMap binds it to osc_scan, any other device's
+                            // reaches a MIDI-learn binding), and MPE timbre is always
+                            // transmitted per-note on member channels, so the channel
+                            // cleanly separates the two meanings — a ch1 knob keeps its
+                            // binding, a LinnStrument slide drives brightness.
                             voiceManager.setTimbre(channel, static_cast<float>(value7) / 127.0f);
                         }
                         else if (maybeXl
@@ -5896,7 +5913,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                 const juce::SpinLock::ScopedTryLockType tryLock(ccMappingLock_);
                                 if (tryLock.isLocked())
                                 {
-                                    const auto& mapping = resolveCcMapping(absCc, LaunchControlXLLeds::kDawFaderChannel, fromXl);
+                                    const auto& mapping = resolveCcMapping(absCc, /*fromXl=*/true);
                                     if (mapping.param != nullptr)
                                     {
                                         // span is signed so an inverted binding keeps its direction.
@@ -5921,7 +5938,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                         const uint64_t seq =
                                             (midiTouchPacked_.load(std::memory_order_relaxed) >> 32) + 1;
                                         midiTouchPacked_.store(
-                                            (seq << 32) | static_cast<uint32_t>(absCc),
+                                            (seq << 32) | static_cast<uint32_t>(absCc) | kCcFromXl,
                                             std::memory_order_release);
                                     }
                                 }
@@ -5939,7 +5956,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                 if (tryLock.isLocked())
                                 {
                                     // param* and minNorm/maxNorm only — no String access.
-                                    const auto& mapping = resolveCcMapping(cc, channel, fromXl);
+                                    const auto& mapping = resolveCcMapping(cc, xlSent);
                                     if (mapping.param != nullptr)
                                     {
                                         const float norm = juce::jmap(
@@ -5955,7 +5972,8 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                         const uint64_t seq =
                                             (midiTouchPacked_.load(std::memory_order_relaxed) >> 32) + 1;
                                         midiTouchPacked_.store(
-                                            (seq << 32) | static_cast<uint32_t>(cc),
+                                            (seq << 32) | static_cast<uint32_t>(cc)
+                                                | (xlSent ? kCcFromXl : 0u),
                                             std::memory_order_release);
                                         boundHandled = true;
                                     }
@@ -11425,22 +11443,29 @@ juce::String T5ynthProcessor::exportJsonPreset() const
 
     root->setProperty("generativeSeq", genSeq.get());
 
-    // CC bindings — sparse: only write entries that have a param assigned.
+    // CC bindings — sparse: only write entries that have a param assigned, each with the
+    // device it was learned from ("xl" = the Launch Control XL, "other" = any other).
     // Old presets that lack this key default to no bindings on load.
     juce::Array<juce::var> ccArr;
     {
         const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
-        for (int cc = 0; cc < 128; ++cc)
+        auto addTable = [&ccArr](const std::array<CcMapping, 128>& table, const char* device)
         {
-            const auto& m = ccMappings_[static_cast<size_t>(cc)];
-            if (m.paramId.isEmpty()) continue;
-            juce::DynamicObject::Ptr entry = new juce::DynamicObject();
-            entry->setProperty("cc",    cc);
-            entry->setProperty("param", m.paramId);
-            entry->setProperty("min",   static_cast<double>(m.minNorm));
-            entry->setProperty("max",   static_cast<double>(m.maxNorm));
-            ccArr.add(entry.get());
-        }
+            for (int cc = 0; cc < 128; ++cc)
+            {
+                const auto& m = table[static_cast<size_t>(cc)];
+                if (m.paramId.isEmpty()) continue;
+                juce::DynamicObject::Ptr entry = new juce::DynamicObject();
+                entry->setProperty("cc",     cc);
+                entry->setProperty("param",  m.paramId);
+                entry->setProperty("min",    static_cast<double>(m.minNorm));
+                entry->setProperty("max",    static_cast<double>(m.maxNorm));
+                entry->setProperty("device", juce::String(device));
+                ccArr.add(entry.get());
+            }
+        };
+        addTable(ccMappings_, "other");
+        addTable(xlLearned_,  "xl");
     }
     root->setProperty("ccMappings", ccArr);
 
@@ -12427,9 +12452,12 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
     // but non-trivial), then hold the lock only for fill + field writes.
     // Matches the handleAsyncUpdate() pattern: never call getParameter under
     // the SpinLock; doing so lengthens the audio thread's contended window.
+    // A sequence pattern carries no bindings and leaves them as they are.
+    if (! importingSequencePattern)
     {
-        struct PendingEntry { int cc; CcMapping m; };
+        struct PendingEntry { int cc; bool fromXl; bool layoutPair; CcMapping m; };
         std::vector<PendingEntry> pending;
+        int layoutPairs = 0;
         if (const auto* arr = root->getProperty("ccMappings").getArray())
         {
             for (const auto& entry : *arr)
@@ -12440,7 +12468,14 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
                 if (cc < 0 || cc >= 128) continue;
                 juce::String pid = obj->getProperty("param").toString();
                 if (pid.isEmpty()) continue;
-                pid = LaunchControlXLLeds::migrateLegacyKnobParam(cc, pid);   // repair pre-fix swapped XL knob layout
+                const bool fromXl = obj->getProperty("device").toString() == "xl";
+                bool layoutPair = false;
+                if (! obj->hasProperty("device"))
+                {
+                    pid = LaunchControlXLLeds::migrateLegacyKnobParam(cc, pid);   // repair pre-fix swapped XL knob layout
+                    layoutPair = LaunchControlXLLeds::isPage1Binding(cc, pid);
+                    layoutPairs += layoutPair ? 1 : 0;
+                }
                 auto* param = parameters.getParameter(pid);
                 if (!param) continue;
                 CcMapping m;
@@ -12448,18 +12483,40 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
                 m.param   = param;
                 m.minNorm = obj->hasProperty("min") ? static_cast<float>(obj->getProperty("min")) : 0.0f;
                 m.maxNorm = obj->hasProperty("max") ? static_cast<float>(obj->getProperty("max")) : 1.0f;
-                pending.push_back({ cc, std::move(m) });
+                pending.push_back({ cc, fromXl, layoutPair, std::move(m) });
             }
         }
-        const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
-        ccMappings_.fill({});
-        for (auto& e : pending)
-            ccMappings_[static_cast<size_t>(e.cc)] = std::move(e.m);
+        // Saved before bindings knew their device. Until 2026-06-20 the XL's Page-1 layout
+        // was written into the same table, all of it at once, and a preset loaded then and
+        // saved again carried it on. Those entries are the XL's, its device layer brings
+        // them, and read as bindings they would answer every other device. A learn that
+        // happens to match one layout pair is a learn: only the layout as a whole is taken
+        // for the layout (a learn over one of its CCs in the shared table took that pair).
+        const bool carriesTheLayout = layoutPairs * 2 > LaunchControlXLLeds::kPage1Count;
+
+        std::array<bool, 128> xlWasLearned {};
+        {
+            const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
+            for (size_t i = 0; i < xlLearned_.size(); ++i)
+                xlWasLearned[i] = xlLearned_[i].param != nullptr;
+            ccMappings_.fill({});
+            xlLearned_.fill({});
+            for (auto& e : pending)
+                if (! (carriesTheLayout && e.layoutPair))
+                    (e.fromXl ? xlLearned_ : ccMappings_)[static_cast<size_t>(e.cc)] = std::move(e.m);
+        }
+        for (int cc = 0; cc < 128; ++cc)
+        {
+            bool learnedNow = false;
+            for (const auto& e : pending)
+                learnedNow = learnedNow || (e.fromXl && e.cc == cc);
+            if (learnedNow != xlWasLearned[static_cast<size_t>(cc)])
+                showXlLearnLed(cc, learnedNow);
+        }
     }
-    // NOTE: this fill replaces ONLY ccMappings_ (user/preset bindings). The XL controller
-    // bindings live in the separate xlDefaults_ device layer (resolveCcMapping), which is
-    // not touched here and not serialized — so a preset load can no longer wipe the XL
-    // faders/encoders. No re-apply needed.
+    // NOTE: this replaces the learned bindings (preset content). The XL's device layer,
+    // xlDefaults_, is not touched here and not serialized — so a preset load cannot wipe
+    // the XL faders/encoders. No re-apply needed.
 
     // Pin engine-mode to the loaded value so the audio thread's Step↔Gen
     // transition (which copies pattern data between the two sequencers) does
@@ -12508,24 +12565,42 @@ void T5ynthProcessor::cancelMidiLearn()
     if (onMidiLearnStateChanged) onMidiLearnStateChanged(false, -1);
 }
 
-void T5ynthProcessor::clearCcMapping(int cc)
+void T5ynthProcessor::clearCcMapping(int cc, bool fromXl)
 {
     if (cc < 0 || cc >= 128) return;
-    // Turn off the LED before clearing the binding.
+    {
+        const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
+        (fromXl ? xlLearned_ : ccMappings_)[static_cast<size_t>(cc)] = {};
+    }
+    if (fromXl)
+        showXlLearnLed(cc, false);
+}
+
+void T5ynthProcessor::showXlLearnLed(int cc, bool learned)
+{
+    // Only a control learned on the XL changes its light, and only on an XL output:
+    // the SysEx would reach whatever device is the output. Unlearned, the control goes
+    // back to what the layout shows.
+    // Only knobs and faders (CC 5-36): the buttons above them show their function,
+    // which a DAW-mode XL keeps over any learn.
+    if (! xlOutputOpen_.load(std::memory_order_relaxed) || cc < 5 || cc > 36)
+        return;
     const int note = LaunchControlXLLeds::ccToLedNote(cc);
-    if (note >= 0)
-        sendMidiOutputMessage(LaunchControlXLLeds::ledOff(note));
-    const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
-    ccMappings_[static_cast<size_t>(cc)] = {};
+    if (note < 0)
+        return;
+    const int colour = learned ? LaunchControlXLLeds::kColorBound : xlBaseLedColour(cc);
+    sendXlOutputMessage(colour >= 0 ? LaunchControlXLLeds::ledOn(note, colour)
+                                      : LaunchControlXLLeds::ledOff(note));
 }
 
 void T5ynthProcessor::clearAllCcMappings()
 {
     const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
     ccMappings_.fill({});
+    xlLearned_.fill({});
 }
 
-T5ynthProcessor::CcMapping T5ynthProcessor::getCcMappingCopy(int cc) const
+T5ynthProcessor::CcMapping T5ynthProcessor::getCcMappingCopy(int cc, bool fromXl) const
 {
     if (cc < 0 || cc >= 128) return {};
     // Hold the lock only for POD fields that the audio thread also reads.
@@ -12533,12 +12608,10 @@ T5ynthProcessor::CcMapping T5ynthProcessor::getCcMappingCopy(int cc) const
     CcMapping result;
     {
         const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
-        // Resolve through the precedence the audio thread uses (XL device layer wins, else
-        // user/preset) so GUI consumers — e.g. the easy-mode "ENV/LFO/Drift tab follows
-        // the controller" feature in SynthPanel — see the active XL binding for CC 5-36,
-        // which now lives in xlDefaults_, not ccMappings_. Asked as the fader's channel:
-        // the GUI has no message to take one from, and the answer it wants is the fader's.
-        const auto& m = resolveCcMapping(cc, LaunchControlXLLeds::kDawFaderChannel, /*fromXl=*/true);
+        // Resolved the way the audio thread resolves it, so GUI consumers — e.g. the
+        // easy-mode "ENV/LFO/Drift tab follows the controller" in SynthPanel, which
+        // passes on the device the touch came from — see the binding that device moved.
+        const auto& m = resolveCcMapping(cc, fromXl);
         result.param   = m.param;
         result.minNorm = m.minNorm;
         result.maxNorm = m.maxNorm;
@@ -12952,7 +13025,11 @@ void T5ynthProcessor::handleAsyncUpdate()
     if (! midiLearnActive.load(std::memory_order_acquire))
         return;
 
-    const int cc = midiLearnTargetCc.load(std::memory_order_acquire);
+    const int target = midiLearnTargetCc.load(std::memory_order_acquire);
+    if (target < 0 && midiLearnParamId.isNotEmpty())
+        return;   // the update was another request's (an XL button, a voice); the learn waits on
+    const int cc = target < 0 ? -1 : (target & 0xff);
+    const bool fromXl = target >= 0 && (target & static_cast<int>(kCcFromXl)) != 0;
     if (cc < 0 || cc >= 128 || midiLearnParamId.isEmpty())
     {
         midiLearnActive.store(false, std::memory_order_release);
@@ -12973,8 +13050,9 @@ void T5ynthProcessor::handleAsyncUpdate()
     }
 
     {
+        // The binding answers the device it was learned from, and no other.
         const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
-        auto& m = ccMappings_[static_cast<size_t>(cc)];
+        auto& m = (fromXl ? xlLearned_ : ccMappings_)[static_cast<size_t>(cc)];
         m.paramId  = midiLearnParamId;
         m.param    = param;
         m.minNorm  = 0.0f;
@@ -12984,15 +13062,18 @@ void T5ynthProcessor::handleAsyncUpdate()
     midiLearnActive.store(false, std::memory_order_release);
     midiLearnParamId.clear();
     midiLearnTargetCc.store(-1, std::memory_order_release);
-    sendLearnLed(false, cc);
-    if (onMidiLearnStateChanged) onMidiLearnStateChanged(false, cc);
+    if (fromXl)
+        showXlLearnLed(cc, true);
+    if (onMidiLearnStateChanged)
+        onMidiLearnStateChanged(false, cc | (fromXl ? static_cast<int>(kCcFromXl) : 0));
 }
 
-int T5ynthProcessor::findBoundCc(const juce::String& paramId) const
+int T5ynthProcessor::findBoundCc(const juce::String& paramId, bool fromXl) const
 {
     const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
+    const auto& table = fromXl ? xlLearned_ : ccMappings_;
     for (int cc = 0; cc < 128; ++cc)
-        if (ccMappings_[static_cast<size_t>(cc)].paramId == paramId)
+        if (table[static_cast<size_t>(cc)].paramId == paramId)
             return cc;
     return -1;
 }
@@ -13079,6 +13160,16 @@ void T5ynthProcessor::sendMidiOutputMessage(const juce::MidiMessage& msg)
     try { midiOutputDevice_->sendMessageNow(msg); } catch (...) {}
 }
 
+void T5ynthProcessor::sendXlOutputMessage(const juce::MidiMessage& msg)
+{
+    // Only to an XL: the output and xlOutputOpen_ change together under this lock, so
+    // a swap to another device between a check and the send cannot slip a message
+    // meant for the XL's lights to it.
+    const juce::SpinLock::ScopedLockType lock(midiOutputLock_);
+    if (!midiOutputDevice_ || !xlOutputOpen_.load(std::memory_order_relaxed)) return;
+    try { midiOutputDevice_->sendMessageNow(msg); } catch (...) {}
+}
+
 void T5ynthProcessor::sendLearnLed(bool learning, int boundCc)
 {
     if (learning)
@@ -13087,7 +13178,7 @@ void T5ynthProcessor::sendLearnLed(bool learning, int boundCc)
         // Amber pulse could be added here in future (button-row Phase 2).
         return;
     }
-    if (boundCc >= 0)
+    if (boundCc >= 0 && xlOutputOpen_.load(std::memory_order_relaxed))
     {
         const int note = LaunchControlXLLeds::ccToLedNote(boundCc);
         if (note >= 0)
@@ -13188,11 +13279,15 @@ static constexpr int kXLBtnRecord      = 118;  // ● left transport → toggle 
 
 void T5ynthProcessor::lightXLLeds()
 {
+    // The burst is deferred, and the output may have changed to another device since.
+    if (! xlOutputOpen_.load(std::memory_order_relaxed))
+        return;
+
     // Deferred DAW-mode device setup (runs ~100 ms after the mode switch, once the XL
     // has entered DAW mode). First put the three encoder rows into RELATIVE mode so the
     // endless encoders nudge the bound param instead of jumping to an absolute position.
     for (int row = 0; row < 3; ++row)
-        sendMidiOutputMessage(LaunchControlXLLeds::encoderRelativeMode(row, true));
+        sendXlOutputMessage(LaunchControlXLLeds::encoderRelativeMode(row, true));
 
     // NOTE: Fader Pickup (soft takeover, LaunchControlXLLeds::faderPickup(true)) is left
     // OFF on purpose. The user reported jumping ENDLESS ENCODERS — fixed by relative mode
@@ -13207,7 +13302,7 @@ void T5ynthProcessor::lightXLLeds()
     {
         const int note = LaunchControlXLLeds::ccToLedNote(b.cc);
         if (note >= 0)
-            sendMidiOutputMessage(LaunchControlXLLeds::ledOn(note, b.color));
+            sendXlOutputMessage(LaunchControlXLLeds::ledOn(note, b.color));
     }
 
     // Bottom two button rows — FUNCTION legend (DAW mode only). The faders themselves have
@@ -13217,23 +13312,44 @@ void T5ynthProcessor::lightXLLeds()
     // palette — LEDs that track the live active stance / cache / timing / Step-Gen state are
     // a deliberate follow-up.
     //
+    // Both rows CC 37-52 and the LEFT transport buttons; the colours are in xlBaseLedColour.
+    for (int cc = kXLBtnGenerate; cc <= kXLBtnPanic; ++cc)
+        sendXlOutputMessage(LaunchControlXLLeds::ledOn(cc, xlBaseLedColour(cc)));
+    sendXlOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnPlay,   xlBaseLedColour(kXLBtnPlay)));
+    sendXlOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnRecord, xlBaseLedColour(kXLBtnRecord)));
+
+    // What was learned on the XL shows over the layout colour.
+    std::array<bool, 128> learned {};
+    {
+        const juce::SpinLock::ScopedLockType lock(ccMappingLock_);
+        for (size_t i = 0; i < xlLearned_.size(); ++i)
+            learned[i] = xlLearned_[i].param != nullptr;
+    }
+    for (int cc = 0; cc < 128; ++cc)
+        if (learned[static_cast<size_t>(cc)])
+            showXlLearnLed(cc, true);
+}
+
+int T5ynthProcessor::xlBaseLedColour(int cc) noexcept
+{
     // TOP row CC 37-44: Generate (white) + the 7 Re-Prompt stances (periwinkle = Gen family).
-    sendMidiOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnGenerate, lcxl3_detail::rgb(127, 127, 127))); // ◆ Generate
-    for (int cc = kXLReStanceFirst; cc <= kXLReStanceLast; ++cc)
-        sendMidiOutputMessage(LaunchControlXLLeds::ledOn(cc, LaunchControlXLLeds::kColorGen));            // Re-Prompt stance
-    //
+    if (cc == kXLBtnGenerate)                               return lcxl3_detail::rgb(127, 127, 127); // ◆ Generate
+    if (cc >= kXLReStanceFirst && cc <= kXLReStanceLast)    return LaunchControlXLLeds::kColorGen;   // Re-Prompt stance
     // BOTTOM row CC 45-52: Snap 1-4 (gold = LFO) · Cache (amber = Env) · a.s.a.p./4 bars (red-orange = Drift) ·
     // Step/Gen (violet = Filter) · Panic (red).
-    for (int cc = kXLSnapFirst; cc <= kXLSnapLast; ++cc)
-        sendMidiOutputMessage(LaunchControlXLLeds::ledOn(cc, LaunchControlXLLeds::kColorLfo));            // Snap 1-4
-    sendMidiOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnCache,     LaunchControlXLLeds::kColorEnv));    // Cache 4/Off
-    sendMidiOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnGenTiming, LaunchControlXLLeds::kColorDrift));  // a.s.a.p./4 bars
-    sendMidiOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnStepGen,   LaunchControlXLLeds::kColorFilter)); // Step/Gen
-    sendMidiOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnPanic,     lcxl3_detail::rgb(127, 0, 0)));      // Panic
-    //
-    // LEFT transport buttons (unchanged): Play ▶ green, Record ● periwinkle (Step/Gen).
-    sendMidiOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnPlay,   LaunchControlXLLeds::kColorVol));       // ▶ transport
-    sendMidiOutputMessage(LaunchControlXLLeds::ledOn(kXLBtnRecord, LaunchControlXLLeds::kColorGen));       // ● Step/Gen
+    if (cc >= kXLSnapFirst && cc <= kXLSnapLast)            return LaunchControlXLLeds::kColorLfo;   // Snap 1-4
+    if (cc == kXLBtnCache)                                  return LaunchControlXLLeds::kColorEnv;   // Cache 4/Off
+    if (cc == kXLBtnGenTiming)                              return LaunchControlXLLeds::kColorDrift; // a.s.a.p./4 bars
+    if (cc == kXLBtnStepGen)                                return LaunchControlXLLeds::kColorFilter;// Step/Gen
+    if (cc == kXLBtnPanic)                                  return lcxl3_detail::rgb(127, 0, 0);     // Panic
+    // LEFT transport buttons: Play ▶ green, Record ● periwinkle (Step/Gen).
+    if (cc == kXLBtnPlay)                                   return LaunchControlXLLeds::kColorVol;   // ▶ transport
+    if (cc == kXLBtnRecord)                                 return LaunchControlXLLeds::kColorGen;   // ● Step/Gen
+    // Faders and encoders: their module accent from the Page-1 layout.
+    for (const auto& b : LaunchControlXLLeds::kPage1)
+        if (b.cc == cc)
+            return b.color;
+    return -1;
 }
 
 void T5ynthProcessor::handleXLButtonPress(int cc)

@@ -685,7 +685,9 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
         if (learning)
             statusBar.setStatusText("MIDI Learn: touch a CC on your controller...");
         else if (boundCc >= 0)
-            statusBar.setStatusText("Assigned to CC " + juce::String(boundCc));
+            statusBar.setStatusText(juce::String((boundCc & static_cast<int>(T5ynthProcessor::kCcFromXl)) != 0
+                                                     ? "Assigned to XL CC " : "Assigned to CC ")
+                                    + juce::String(boundCc & 0xff));
         // cancelled / aborted: leave the current status text unchanged
     };
 
@@ -3236,6 +3238,9 @@ MainPanel::~MainPanel()
     statusBar.onMidiOutputDeviceChanged = nullptr;
     processorRef.onReplayFinished = nullptr;   // captures `this`; processor outlives us
     processorRef.onMidiLearnStateChanged = nullptr;
+    // A learn armed here has no one left to show it; the next CC would bind silently.
+    if (processorRef.isMidiLearnActive())
+        processorRef.cancelMidiLearn();
     processorRef.onGenerateRequested = nullptr;
     processorRef.onSnapshotRequested = nullptr;
     processorRef.onCacheToggleRequested = nullptr;

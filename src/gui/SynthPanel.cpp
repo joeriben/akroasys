@@ -1462,8 +1462,10 @@ void SynthPanel::timerCallback()
         if (seq != lastSeenMidiTouchSeq_)
         {
             lastSeenMidiTouchSeq_ = seq;
+            const auto touched = static_cast<uint32_t>(packed & 0xffffffffu);
             followModParamToTab(
-                processorRef.getCcMappingCopy(static_cast<int>(packed & 0xffffffffu)).paramId);
+                processorRef.getCcMappingCopy(static_cast<int>(touched & 0xffu),
+                                              (touched & T5ynthProcessor::kCcFromXl) != 0).paramId);
         }
     }
 
