@@ -130,17 +130,35 @@ unbroken.
   64-69, so the sustain pedal did not hold and pressing it moved a parameter.
   Those five now sit on CC 59, 60, 76, 105 and 108.
 - **The standalone tells MIDI devices apart.** It keeps the port every message
-  came from, so volume and expression from another device work on every channel,
-  though the XL's faders 3 and 7 send the same CCs, and a key on another device
-  is a key even in the bytes of the XL's mode switch. A plugin gets one stream
-  from its host with no origin, so there the channels decide: CC 7 and CC 11 are
-  the faders' on channel 16 on the XL's DAW port and on channels 1 and 16 on its
-  MIDI port.
+  came from. With an XL selected as output, everything the XL is mapped to
+  answers the XL alone: a controller on another device reaches its own MIDI-learn
+  binding or its usual meaning (volume, expression, the pedals) on every channel
+  and CC, and never moves a parameter of the XL's mapping, and a key on another
+  device is a key even in the bytes of the XL's mode switch. A plugin gets one
+  stream from its host with no origin, so there the channels decide: the XL's
+  mapping answers on channel 16 on its DAW port and on channels 1 and 16 on its
+  MIDI port, and every other channel belongs to the other devices. A Custom Mode
+  that sends on any other channel is therefore another device in a plugin.
+- **A MIDI-learned binding answers only the device it was learned from.** A
+  knob learned on a keyboard no longer moves with the XL control that sends the
+  same CC, and a control learned on the XL no longer moves with a keyboard; the
+  XL's port counts as the XL in the standalone whether or not it is the output.
+  A parameter can be learned on both, and the learn menu shows and clears both
+  ("Bound to CC 20, XL CC 13"). Presets store the device with each binding.
+  Presets saved before this carried the XL's own mapping as bindings, which
+  then moved those parameters from any device; that part is now left to the
+  XL's mapping, and every other binding in them is another device's. An XL
+  encoder can be learned (it used to be stored under the number it sends in
+  relative mode and never answered); the XL's function buttons keep their
+  function while a learn waits, and the learn no longer ends when one is
+  pressed. The XL's knob light changes only for a control learned on the XL,
+  and clearing it gives the control its own colour back instead of switching
+  it off. Loading a sequence pattern no longer clears the learned bindings.
 - **Shift and a mode change on the XL no longer write a parameter.** On its DAW
   port the XL reports both on channel 7, and they landed on the bindings for
-  CC 63 and CC 30. A switch to a Custom Mode now also hands CC 7 and CC 11 on
-  channel 1 back to the faders, and selecting an XL output by hand brings back
-  the volume and expression its faders may have pulled down.
+  CC 63 and CC 30. In a plugin, a switch to a Custom Mode now also hands channel 1
+  back to the XL, and selecting an XL output by hand brings back the volume and
+  expression its faders may have pulled down.
 
 ## 3.1.2 — shipped as v3.1.2-beta.0
 
