@@ -159,6 +159,16 @@ unbroken.
   CC 63 and CC 30. In a plugin, a switch to a Custom Mode now also hands channel 1
   back to the XL, and selecting an XL output by hand brings back the volume and
   expression its faders may have pulled down.
+- **A controller moving a parameter no longer takes locks inside the audio
+  processing.** A MIDI-learned control, the XL's encoders and the sequencer's
+  own step, pulse and mutation changes told the interface and the host about
+  each move from inside the audio processing, which takes locks and wakes the
+  interface there. That now happens on a thread of its own; the sound still
+  takes the change in the same audio block. Host automation in the plug-ins
+  keeps its own path.
+- **In the CLAP plug-in the host hears every change.** A parameter changed on
+  the interface or by a controller while the host was applying its own
+  automation could fail to reach the host; it now arrives.
 
 ## 3.1.2 — shipped as v3.1.2-beta.0
 
