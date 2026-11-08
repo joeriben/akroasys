@@ -3442,6 +3442,7 @@ MainPanel::MainSnapshot MainPanel::captureMainSnapshot()
     if (snapshot.sampleRate <= 0.0)
         snapshot.sampleRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 44100.0;
 
+    processorRef.announcePendingParamChanges();
     snapshot.parameters = processorRef.getValueTreeState().copyState();
     snapshot.promptA = promptPanel.getPromptA();
     snapshot.promptB = promptPanel.getPromptB();
@@ -3602,6 +3603,7 @@ MainPanel::LcoSnapshot MainPanel::captureLcoSnapshot()
     snapshot.paramsText  = processorRef.getCsoundParamsText();
     snapshot.authorModel = promptPanel.getLcoAuthorModel();
     snapshot.controls    = processorRef.getCsoundControls();
+    processorRef.announcePendingParamChanges();
     snapshot.parameters  = processorRef.getValueTreeState().copyState();
     // Prompt-only slots stay possible (nothing baked yet) — that was the whole
     // of the old behaviour and it is kept, not replaced. Neither prompt nor

@@ -481,7 +481,8 @@ T5ynthProcessor::T5ynthProcessor()
                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "T5ynth", createParameterLayout())
 {
-    paramCache.init(parameters);
+    paramCache.init(paramHandoff_);
+    paramHandoff_.start();
 
     // -1 is "nowhere", and zero-initialised arrays would mean "zone 0, pointed
     // at position 0" on a voice that has never been read or pointed anywhere.
@@ -587,8 +588,9 @@ T5ynthProcessor::T5ynthProcessor()
     // race the audio thread or delay Python backend / model loading below.
     startUpdateCheckIfDue();
 
-    // Cache the transport params the XL DAW-mode buttons toggle (set from the audio
-    // thread via setValueNotifyingHost — same mechanism as the CC binding apply).
+    // Cache the transport params the XL DAW-mode buttons toggle. They are set on the
+    // message thread, in handleAsyncUpdate, which handleXLButtonPress asks for from
+    // the audio thread through paramHandoff_.
     seqRunningParam_    = parameters.getParameter(PID::seqRunning);
     genSeqRunningParam_ = parameters.getParameter(PID::genSeqRunning);
 
@@ -740,6 +742,10 @@ bool T5ynthProcessor::takeAvailableUpdate(juce::String& versionOut, juce::String
 
 T5ynthProcessor::~T5ynthProcessor()
 {
+    // Its thread announces parameter changes into this processor's listeners and
+    // triggers its AsyncUpdater, so it is joined before any of that is torn down.
+    paramHandoff_.stop();
+
     // Unregister first, before anything else in this destructor runs — a
     // parameter change landing on `this` between here and `parameters`'s own
     // destruction would otherwise call parameterChanged() on a half-torn-down object.
@@ -1079,20 +1085,22 @@ void T5ynthProcessor::logExternalNoteEvent(bool noteOn, int note, float velocity
 void T5ynthProcessor::parameterChanged(const juce::String& parameterID, float newValue)
 {
     // Csound engine (Phase-1 spec D9), live engine_mode switch: this callback
-    // can run on the AUDIO thread (see the eventLog comment just below — the
-    // same hazard applies to every parameter, engine_mode included, if it's
-    // ever MIDI-CC-Learn-bound), so launching a std::thread here would be an
+    // runs on whatever thread announced the change - the message thread, the
+    // paramHandoff_ thread (a MIDI-learned controller), or, in the plug-ins,
+    // the audio thread itself (their wrappers apply host automation there and
+    // announce it on the spot). So launching a std::thread here would be an
     // audio-thread-safety violation (allocation + kernel thread creation).
-    // Just flag + triggerAsyncUpdate — both RT-safe — and defer the actual
-    // decision (already ready? already compiling? still even Csound mode by
-    // the time this runs?) to handleAsyncUpdate on the message thread. Placed
-    // BEFORE the eventLog early-return below: engine switching must work
-    // whether or not the event log is recording.
+    // Just a flag, and the message-thread wake-up through paramHandoff_ -
+    // triggerAsyncUpdate itself posts to the message queue under its lock - and
+    // defer the actual decision (already ready? already compiling? still even
+    // Csound mode by the time this runs?) to handleAsyncUpdate on the message
+    // thread. Placed BEFORE the eventLog early-return below: engine switching
+    // must work whether or not the event log is recording.
     if (parameterID == PID::engineMode
         && juce::roundToInt(newValue) == static_cast<int>(EngineMode::Csound))
     {
         csoundWantsPrepare_.store(true, std::memory_order_release);
-        triggerAsyncUpdate();
+        paramHandoff_.requestAsyncUpdate();
     }
 
     // The player granting or withdrawing the author's authority, and the
@@ -1101,15 +1109,15 @@ void T5ynthProcessor::parameterChanged(const juce::String& parameterID, float ne
     // sited on the button it would hold only while that window happens to be
     // open, and not at all for host automation or a MIDI-learned controller.
     // Both directions, because the switch is an A/B: off hands the knobs back,
-    // on takes them again. Same shape as above — flag + triggerAsyncUpdate,
-    // because this can arrive on the audio thread and reconciling writes
-    // parameters. The flag carries no value: handleAsyncUpdate reads where the
-    // switch and the engine actually stand, so a fast double-flip cannot land
+    // on takes them again. Same shape as above — a flag and the wake-up through
+    // paramHandoff_, because this can arrive on the audio thread and reconciling
+    // writes parameters. The flag carries no value: handleAsyncUpdate reads where
+    // the switch and the engine actually stand, so a fast double-flip cannot land
     // on the wrong one of two queued edges.
     if (parameterID == PID::lcoSetsParams || parameterID == PID::engineMode)
     {
         authorReconcileWanted_.store(true, std::memory_order_release);
-        triggerAsyncUpdate();
+        paramHandoff_.requestAsyncUpdate();
     }
 
     // WT Frames: re-slice the neural table at the new frame count. Here and not
@@ -1128,11 +1136,30 @@ void T5ynthProcessor::parameterChanged(const juce::String& parameterID, float ne
     if (parameterID == PID::wtFrames)
     {
         wtReextractWanted_.store(true, std::memory_order_release);
-        triggerAsyncUpdate();
+        paramHandoff_.requestAsyncUpdate();
     }
 
-    // Can run on the audio thread (confirmed: MIDI-CC-Learn-bound params call
-    // setValueNotifyingHost from inside processBlock) or the message thread —
+    // A change the audio thread made was logged where it made it, at that
+    // block's time and with its origin (setParamFromAudioThread); this is only
+    // the announcement of it arriving.
+    if (paramHandoff_.isUnannouncedWrite(parameterID, newValue))
+        return;
+
+    // Everything else: host automation and, for now (see Phase 1 report), plain
+    // GUI edits alike - the "not one of our own recognized paths" bucket.
+    logParamEvent(parameterID, newValue, ParamOrigin::HostAutomation);
+}
+
+void T5ynthProcessor::setParamFromAudioThread(juce::RangedAudioParameter& param, float normalised,
+                                              ParamOrigin origin) noexcept
+{
+    if (paramHandoff_.set(param, normalised))
+        logParamEvent(param.paramID, param.convertFrom0to1(param.getValue()), origin);
+}
+
+void T5ynthProcessor::logParamEvent(const juce::String& parameterID, float value, ParamOrigin origin) noexcept
+{
+    // Runs on the audio thread, the paramHandoff_ thread or the message thread —
     // never assume which. No allocation, no lock beyond the lock-free FIFO.
     if (! eventLogRecordingActive())
         return;
@@ -1143,19 +1170,11 @@ void T5ynthProcessor::parameterChanged(const juce::String& parameterID, float ne
     if (it == eventLogParamIndexById_.end())
         return;
 
-    // "Last writer" hint, mirrors midiTouchPacked_: set immediately before a
-    // known-origin setValueNotifyingHost call, consumed here. No hint present
-    // (-1) defaults to HostAutomation — the "not one of our own recognized paths"
-    // bucket, which covers real host automation and (for now, see Phase 1
-    // report) plain GUI edits alike.
-    const int originHint = eventLogOriginHint_.exchange(-1, std::memory_order_relaxed);
-
     ParamEventLogEntry e;
     e.timestamp  = eventLogTotalSamples_.load(std::memory_order_relaxed);
     e.paramIndex = it->second;
-    e.value      = newValue;
-    e.origin     = (originHint == static_cast<int>(ParamOrigin::MidiCCLearn))
-                 ? ParamOrigin::MidiCCLearn : ParamOrigin::HostAutomation;
+    e.value      = value;
+    e.origin     = origin;
 
     // pushParam is multi-producer-safe (try-lock inside) and audio-thread-safe.
     // Guarded because parameterChanged could in principle fire before the writer
@@ -3065,6 +3084,11 @@ juce::String T5ynthProcessor::getCsoundOrchestraText() const
 
 void T5ynthProcessor::releaseResources()
 {
+    // The audio thread has stopped writing; announce what it left and wait out
+    // a pass in flight, so the host can tear its wrapper down after this
+    // without paramHandoff_ calling into it.
+    paramHandoff_.quiesce();
+
     // The sampler-reprepare worker (samplerReprepareThreadMain) is NOT joined here
     // — it is started in the ctor and joined only in the dtor, so it keeps polling
     // across stop/start. Its publish critical section (serviceSamplerReprepare
@@ -4338,7 +4362,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 
     {
-        auto setAmt = [&](const std::atomic<float>* p, int target) {
+        auto setAmt = [&](const ParamHandoff::Ref& p, int target) {
             bp.aftertouchTargetAmt[target] = p->load();
         };
         setAmt(paramCache.aftertouchAmtLfo1Depth,   AftertouchTarget::LFO1Depth);
@@ -4360,7 +4384,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // the only thing keeping parameters nothing routes warm on the audio
         // thread - see AftertouchTarget::Snap for why they still exist at all.
 
-        auto setSrc = [&](const std::atomic<float>* p, int target) {
+        auto setSrc = [&](const ParamHandoff::Ref& p, int target) {
             bp.aftertouchTargetSrc[static_cast<size_t>(target)] =
                 juce::jlimit(0, ExprSource::kCount - 1,
                              static_cast<int>(p->load()));
@@ -4684,7 +4708,8 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         {
             seqSteps = stepSequencer.getNumSteps();
             if (auto* par = parameters.getParameter(PID::seqSteps))
-                par->setValueNotifyingHost(par->convertTo0to1(static_cast<float>(seqSteps)));
+                setParamFromAudioThread(*par, par->convertTo0to1(static_cast<float>(seqSteps)),
+                                        ParamOrigin::HostAutomation);
         }
     }
 
@@ -4734,9 +4759,11 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
                 // Update gen params to match seeded pattern
                 if (auto* par = parameters.getParameter(PID::genSteps))
-                    par->setValueNotifyingHost(par->convertTo0to1(static_cast<float>(seqCount)));
+                    setParamFromAudioThread(*par, par->convertTo0to1(static_cast<float>(seqCount)),
+                                            ParamOrigin::HostAutomation);
                 if (auto* par = parameters.getParameter(PID::genPulses))
-                    par->setValueNotifyingHost(par->convertTo0to1(static_cast<float>(pulseCount)));
+                    setParamFromAudioThread(*par, par->convertTo0to1(static_cast<float>(pulseCount)),
+                                            ParamOrigin::HostAutomation);
 
                 lastGenSteps = lastGenPulses = lastGenRotation = -1;
                 lastGenMutation = -1.0f;
@@ -4750,7 +4777,8 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 {
                     stepSequencer.setNumSteps(genSteps);
                     if (auto* par = parameters.getParameter(PID::seqSteps))
-                        par->setValueNotifyingHost(par->convertTo0to1(static_cast<float>(genSteps)));
+                        setParamFromAudioThread(*par, par->convertTo0to1(static_cast<float>(genSteps)),
+                                                ParamOrigin::HostAutomation);
                     for (int i = 0; i < genSteps; ++i)
                     {
                         int note = generativeSequencer.notePatternForGui[static_cast<size_t>(i)]
@@ -4903,12 +4931,12 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
                 if (ids.enable != nullptr)
                 {
-                    const bool en = parameters.getRawParameterValue(ids.enable)->load() > 0.5f;
+                    const bool en = paramHandoff_.load(ids.enable) > 0.5f;
                     generativeSequencer.setStrandEnabled(i, en);
                 }
 
                 generativeSequencer.setStrandRole(i, static_cast<int>(
-                    parameters.getRawParameterValue(ids.role)->load()));
+                    paramHandoff_.load(ids.role)));
 
                 if (i == 0)
                 {
@@ -4921,32 +4949,32 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 }
 
                 generativeSequencer.setStrandOctave(i, static_cast<int>(
-                    parameters.getRawParameterValue(ids.octave)->load()));
+                    paramHandoff_.load(ids.octave)));
                 {
                     int dIdx = juce::jlimit(0, StrandDivMult::kCount - 1, static_cast<int>(
-                        parameters.getRawParameterValue(ids.divMult)->load()));
+                        paramHandoff_.load(ids.divMult)));
                     generativeSequencer.setStrandDivMult(i, StrandDivMult::kFactor[dIdx]);
                 }
                 generativeSequencer.setStrandDominance(i, static_cast<float>(
-                    parameters.getRawParameterValue(ids.dominance)->load()));
+                    paramHandoff_.load(ids.dominance)));
 
-                const bool sFix = parameters.getRawParameterValue(ids.fixSteps   )->load() > 0.5f;
-                const bool pFix = parameters.getRawParameterValue(ids.fixPulses  )->load() > 0.5f;
-                const bool rFix = parameters.getRawParameterValue(ids.fixRotation)->load() > 0.5f;
-                const bool mFix = parameters.getRawParameterValue(ids.fixMutation)->load() > 0.5f;
+                const bool sFix = paramHandoff_.load(ids.fixSteps) > 0.5f;
+                const bool pFix = paramHandoff_.load(ids.fixPulses) > 0.5f;
+                const bool rFix = paramHandoff_.load(ids.fixRotation) > 0.5f;
+                const bool mFix = paramHandoff_.load(ids.fixMutation) > 0.5f;
                 generativeSequencer.setStrandFixSteps   (i, sFix);
                 generativeSequencer.setStrandFixPulses  (i, pFix);
                 generativeSequencer.setStrandFixRotation(i, rFix);
                 generativeSequencer.setStrandFixMutation(i, mFix);
 
-                const int gs = static_cast<int>(parameters.getRawParameterValue(ids.steps   )->load());
-                const int gp = static_cast<int>(parameters.getRawParameterValue(ids.pulses  )->load());
-                const int gr = static_cast<int>(parameters.getRawParameterValue(ids.rotation)->load());
+                const int gs = static_cast<int>(paramHandoff_.load(ids.steps));
+                const int gp = static_cast<int>(paramHandoff_.load(ids.pulses));
+                const int gr = static_cast<int>(paramHandoff_.load(ids.rotation));
                 generativeSequencer.setStrandSteps   (i, gs);
                 generativeSequencer.setStrandPulses  (i, gp);
                 generativeSequencer.setStrandRotation(i, gr);
 
-                const float gm = parameters.getRawParameterValue(ids.mutation)->load();
+                const float gm = paramHandoff_.load(ids.mutation);
                 generativeSequencer.setStrandBaseMutation(i, gm);
                 generativeSequencer.setStrandMutation    (i, gm);
             }
@@ -4971,19 +4999,21 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             if (!fxS && effS != lastGenSteps)
             {
                 if (auto* par = parameters.getParameter(PID::genSteps))
-                    par->setValueNotifyingHost(par->convertTo0to1(static_cast<float>(effS)));
+                    setParamFromAudioThread(*par, par->convertTo0to1(static_cast<float>(effS)),
+                                            ParamOrigin::HostAutomation);
                 lastGenSteps = effS;
             }
             if (!fxP && effP != lastGenPulses)
             {
                 if (auto* par = parameters.getParameter(PID::genPulses))
-                    par->setValueNotifyingHost(par->convertTo0to1(static_cast<float>(effP)));
+                    setParamFromAudioThread(*par, par->convertTo0to1(static_cast<float>(effP)),
+                                            ParamOrigin::HostAutomation);
                 lastGenPulses = effP;
             }
             if (!fxM && effM != lastGenMutation)
             {
                 if (auto* par = parameters.getParameter(PID::genMutation))
-                    par->setValueNotifyingHost(par->convertTo0to1(effM));
+                    setParamFromAudioThread(*par, par->convertTo0to1(effM), ParamOrigin::HostAutomation);
                 lastGenMutation = effM;
             }
         }
@@ -5587,7 +5617,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                 csoundSwapFading_.store(false, std::memory_order_release);
                                 csoundActiveIdxNow = csoundOtherIdx;
                                 csoundFadingNow = false;
-                                triggerAsyncUpdate();   // let a queued request (arrived during this fade) start
+                                paramHandoff_.requestAsyncUpdate();   // let a queued request (arrived during this fade) start
                             }
                         }
                     }
@@ -5861,7 +5891,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                                     ? cc - 64 : cc;
                             midiLearnTargetCc.store(learnCc | (xlSent ? static_cast<int>(kCcFromXl) : 0),
                                                     std::memory_order_release);
-                            triggerAsyncUpdate();
+                            paramHandoff_.requestAsyncUpdate();
                         }
                         else if (consumedAsMpeRpn)
                         {
@@ -5904,7 +5934,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                             // stops a second controller's CC 77-100 from nudging XL-mapped params.
                             // value is a signed delta around 64, and the relative CC is the
                             // absolute CC + 64. Nudge the bound param from its CURRENT value
-                            // (no absolute position → no jump). Same setValueNotifyingHost /
+                            // (no absolute position → no jump). Same setParamFromAudioThread /
                             // ScopedTryLock path as the absolute fader binding below.
                             const int absCc = cc - 64;          // 77-100 → 13-36
                             const int delta = value7 - 64;      // signed: >0 CW, <0 CCW
@@ -5928,9 +5958,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                         acc += static_cast<float>(delta) / 127.0f * span;
                                         const float cur  = mapping.param->getValue();
                                         const float next = juce::jlimit(0.0f, 1.0f, cur + acc);
-                                        eventLogOriginHint_.store(static_cast<int>(ParamOrigin::MidiCCLearn),
-                                                                  std::memory_order_relaxed);
-                                        mapping.param->setValueNotifyingHost(next);
+                                        setParamFromAudioThread(*mapping.param, next, ParamOrigin::MidiCCLearn);
                                         if (next <= 0.0f || next >= 1.0f)
                                             acc = 0.0f;  // at a rail: drop remainder (no reversal dead-zone)
                                         else
@@ -5962,10 +5990,8 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                         const float norm = juce::jmap(
                                             static_cast<float>(value7), 0.f, 127.f,
                                             mapping.minNorm, mapping.maxNorm);
-                                        eventLogOriginHint_.store(static_cast<int>(ParamOrigin::MidiCCLearn),
-                                                                  std::memory_order_relaxed);
-                                        mapping.param->setValueNotifyingHost(
-                                            juce::jlimit(0.0f, 1.0f, norm));
+                                        setParamFromAudioThread(*mapping.param, juce::jlimit(0.0f, 1.0f, norm),
+                                                                ParamOrigin::MidiCCLearn);
                                         // Record the touch so the editor can make the easy-mode
                                         // ENV/LFO/Drift tab follow this controller (cosmetic).
                                         // Pack (seq+1, cc) into one word — single writer here.
@@ -6676,7 +6702,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 if (!lfo1Mod && !lfo2Mod && !lfo3Mod)
                     return NO_GHOST;
 
-                float depth = parameters.getRawParameterValue(paramId)->load();
+                float depth = paramHandoff_.load(paramId);
                 if (lfo1Mod)
                     depth = applyNormalizedOffset(depth, lastLfo1Val_);
                 if (lfo2Mod)
@@ -7156,11 +7182,11 @@ void T5ynthProcessor::updateDriftState(int numSamples, float syncBpm)
 
     // Per-Drift sync-rate resolution — same pattern as LFO override.
     auto driftRate = [&](const char* clockPid, const char* divPid, const char* ratePid) {
-        const int cm = static_cast<int>(parameters.getRawParameterValue(clockPid)->load());
+        const int cm = static_cast<int>(paramHandoff_.load(clockPid));
         if (cm == ClockMode::Off)
-            return parameters.getRawParameterValue(ratePid)->load();
+            return paramHandoff_.load(ratePid);
         const int divIdx = juce::jlimit(0, DriftDivision::kCount - 1,
-            static_cast<int>(parameters.getRawParameterValue(divPid)->load()));
+            static_cast<int>(paramHandoff_.load(divPid)));
         return ClockSync::computeRateFromFactor(syncBpm, DriftDivision::kFactor[divIdx]);
     };
 
@@ -7186,7 +7212,7 @@ void T5ynthProcessor::updateDriftState(int numSamples, float syncBpm)
     // the take's precondition judges on (PromptPanel::driftCanCarryATake), so both
     // ends speak about the same quantity. Audible slots keep their modulation.
     const bool genHold = driftGenHold_.load(std::memory_order_relaxed);
-    auto modulatedDriftDepth = [&](const std::atomic<float>* depthParam, int target,
+    auto modulatedDriftDepth = [&](const ParamHandoff::Ref& depthParam, int target,
                                    int driftTarget)
     {
         float depth = depthParam->load();
@@ -9061,7 +9087,7 @@ void T5ynthProcessor::requestVoiceCacheService()
     // which anything moved. Idempotent and collapsing, so a fast hand that
     // crosses three positions in one message-loop turn costs one drain.
     voiceCacheServicePending_.store(true, std::memory_order_release);
-    triggerAsyncUpdate();
+    paramHandoff_.requestAsyncUpdate();
 }
 
 void T5ynthProcessor::dropVoiceBarOwnership(const VoiceBarState& st)
@@ -9193,7 +9219,7 @@ void T5ynthProcessor::updateAftertouchTraversal(const BlockParams& bp)
         // The granular half of the hand-back is not this thread's to make -
         // see voiceCacheHandBackReq_.
         voiceCacheHandBackReq_.store(true, std::memory_order_release);
-        triggerAsyncUpdate();
+        paramHandoff_.requestAsyncUpdate();
     }
 
     // Unconditionally, above both bars AND above every early return below. A
@@ -9543,7 +9569,7 @@ void T5ynthProcessor::updateAftertouchTraversal(const BlockParams& bp)
                     else
                         atCachePosReq_.store(makeTraversalReq(++atPostSeq_, idx),
                                              std::memory_order_release);
-                    triggerAsyncUpdate();
+                    paramHandoff_.requestAsyncUpdate();
                 }
             }
         }
@@ -9819,6 +9845,7 @@ void T5ynthProcessor::getStateInformation(juce::MemoryBlock& destData)
         return;
     }
 
+    announcePendingParamChanges();
     auto state = parameters.copyState();
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     xml->setAttribute("midiOutputDeviceId", midiOutputDeviceId_);
@@ -10126,6 +10153,9 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
     // them. FORGET, not just release: the restored session is a different patch,
     // so flipping the switch on it must not fetch the previous sound's knobs.
     forgetAuthorSettings();
+    // replaceState leaves a parameter alone whose restored value equals APVTS's
+    // - which, for a controller write not yet announced, is the value before it.
+    announcePendingParamChanges();
     parameters.replaceState(loadedTree);
         // Unnamed for a DAW-session restore; the replay transport names its own
         // (replay_start / replay_end) via stateRestoreMarkerName_.
@@ -10969,6 +10999,7 @@ void T5ynthProcessor::applyRumbleFilter(juce::AudioBuffer<float>& buffer, double
 
 juce::String T5ynthProcessor::exportJsonPreset() const
 {
+    announcePendingParamChanges();
     auto* p = const_cast<juce::AudioProcessorValueTreeState*>(&parameters);
     auto get = [&](const juce::String& id) -> float {
         auto* val = p->getRawParameterValue(id);
@@ -11654,8 +11685,8 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
         // Ordering: the engineMode setParam() just above already fired
         // parameterChanged() SYNCHRONOUSLY (setValueNotifyingHost is
         // synchronous) when the file was saved in Csound mode, which flags
-        // csoundWantsPrepare_ + triggerAsyncUpdate() — but that only queues
-        // handleAsyncUpdate, it does not run it inline. requestCsoundOrchestra()
+        // csoundWantsPrepare_ and asks paramHandoff_ for the async update — but
+        // that only queues handleAsyncUpdate, it does not run it inline. requestCsoundOrchestra()
         // below queues its OWN swap request (bumping
         // csoundSwapRequestGeneration_) regardless of engine mode — it does not
         // gate on PID::engineMode at all, only handleAsyncUpdate's bootstrap
@@ -12254,7 +12285,9 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
         // sequencer. Sync lastSeqPreset to the live dropdown value first, so the
         // audio-thread preset-apply (see processBlock) sees no pending change and
         // won't reload the canned preset over the pattern we just imported.
-        lastSeqPreset.store(static_cast<int>(parameters.getRawParameterValue(PID::seqPreset)->load()),
+        // Read the way processBlock reads it: a controller's write the
+        // paramHandoff_ thread has not announced yet is not in APVTS's value.
+        lastSeqPreset.store(static_cast<int>(paramCache.seqPreset->load()),
                             std::memory_order_relaxed);
 
         // Preserve current seq_running state — don't stop playback on preset load
@@ -13356,21 +13389,22 @@ void T5ynthProcessor::handleXLButtonPress(int cc)
 {
     // Audio-thread dispatch for an XL DAW-mode button press edge. Every action that sets a
     // parameter or calls into the editor is DEFERRED to the message thread
-    // (handleAsyncUpdate) via an atomic request + triggerAsyncUpdate, because
-    // setValueNotifyingHost / editor callbacks lock and must never run on the audio thread.
+    // (handleAsyncUpdate) via an atomic request + paramHandoff_.requestAsyncUpdate(), because
+    // setValueNotifyingHost / editor callbacks lock and must never run on the audio thread -
+    // and neither may triggerAsyncUpdate, which posts to the message queue under its lock.
     // Only Panic acts inline (it just raises an atomic flag consumed in processBlock).
     // The two range groups (stances, snapshots) are handled first; the rest are exact CCs.
 
     if (cc >= kXLReStanceFirst && cc <= kXLReStanceLast)   // top row 2-8 → reprompt_stance 0-6
     {
         xlRepromptStanceReq_.store(cc - kXLReStanceFirst, std::memory_order_release);
-        triggerAsyncUpdate();
+        paramHandoff_.requestAsyncUpdate();
         return;
     }
     if (cc >= kXLSnapFirst && cc <= kXLSnapLast)           // bottom row 1-4 → snapshot slot 1-4
     {
         xlSnapshotReq_.store(cc - kXLSnapFirst + 1, std::memory_order_release);
-        triggerAsyncUpdate();
+        paramHandoff_.requestAsyncUpdate();
         return;
     }
 
@@ -13378,24 +13412,24 @@ void T5ynthProcessor::handleXLButtonPress(int cc)
     {
         case kXLBtnGenerate:
             xlGenerateReq_.store(true, std::memory_order_release);
-            triggerAsyncUpdate();
+            paramHandoff_.requestAsyncUpdate();
             break;
         case kXLBtnCache:
             xlCacheToggleReq_.store(true, std::memory_order_release);
-            triggerAsyncUpdate();
+            paramHandoff_.requestAsyncUpdate();
             break;
         case kXLBtnGenTiming:
             xlGenTimingToggleReq_.store(true, std::memory_order_release);
-            triggerAsyncUpdate();
+            paramHandoff_.requestAsyncUpdate();
             break;
         case kXLBtnStepGen:   // dedicated bottom-row Step/Gen, same toggle as Record
         case kXLBtnRecord:
             xlSeqModeToggleReq_.store(true, std::memory_order_release);
-            triggerAsyncUpdate();
+            paramHandoff_.requestAsyncUpdate();
             break;
         case kXLBtnPlay:
             xlSeqToggleReq_.store(true, std::memory_order_release);
-            triggerAsyncUpdate();
+            paramHandoff_.requestAsyncUpdate();
             break;
         case kXLBtnPanic:
             requestMidiPanic();

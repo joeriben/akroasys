@@ -533,6 +533,7 @@ endforeach()
 target_sources(T5ynth PRIVATE
     # Core
     src/PluginProcessor.cpp
+    src/ParamHandoff.cpp
     src/PluginEditor.cpp
     src/UpdateChecker.cpp
 

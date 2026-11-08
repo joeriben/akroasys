@@ -971,6 +971,7 @@ PresetFormat::LoadResult PresetFormat::loadFromFile(const juce::File& file, T5yn
                     // Migrating here would only do damage; fixing it properly means
                     // remapping the old target indices first, which is unwritten
                     // work for a format nothing has produced since April 2026.
+                    processor.announcePendingParamChanges();
                     processor.getValueTreeState().replaceState(state);
                     result.presetName = file.getFileNameWithoutExtension();
                     result.success = true;

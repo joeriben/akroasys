@@ -78,6 +78,11 @@ public:
 
     juce::AudioProcessorValueTreeState& getValueTreeState() { return parameters; }
 
+    /** Not the audio thread. Announces what the audio thread has written and
+        paramHandoff_ has not announced yet, so APVTS's state holds the values
+        that are playing. Call before copying or replacing that state. */
+    void announcePendingParamChanges() const { paramHandoff_.announcePending(); }
+
     // Engine mode (read from APVTS "engine_mode": 0=Sampler, 1=Wavetable, 2=Granular)
     bool isWavetableMode() const;
     bool isFreezeMode() const;
@@ -823,7 +828,19 @@ private:
     };
     std::shared_ptr<UpdateState> updateState_ = std::make_shared<UpdateState>();
     std::unique_ptr<class UpdateChecker> updateChecker_;
+    // Parameter writes and message-thread wake-ups the audio thread makes go
+    // through this, so that the announcing (listener locks, the message queue)
+    // happens on its thread and not in processBlock. Declared after `parameters`,
+    // which it reads; its thread is joined first thing in the destructor.
+    ParamHandoff paramHandoff_ { parameters, *this };
     ParamCache paramCache;
+    /** Audio thread: set a parameter the way setValueNotifyingHost would, minus
+        the announcing, which paramHandoff_ does. Logs the event-log entry here,
+        at this block's time, as parameterChanged would have. */
+    void setParamFromAudioThread(juce::RangedAudioParameter& param, float normalised,
+                                 ParamOrigin origin) noexcept;
+    /** One parameter change into the event log, if it is recording. Any thread. */
+    void logParamEvent(const juce::String& parameterID, float value, ParamOrigin origin) noexcept;
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     WtTraversalMapping makeWtTraversalMapping(int totalSamples) const;
     WtTraversalMapping makeWtTraversalMapping(int totalSamples, float p1, float p2, float p3) const;
@@ -1233,7 +1250,8 @@ private:
     // Csound engine — D9 lazy/background compile. A live engine_mode switch
     // into Csound is caught by parameterChanged (which can run on the AUDIO
     // thread — see its own comment) and must never launch a thread there,
-    // so it only flags csoundWantsPrepare_ + triggerAsyncUpdate(); the actual
+    // so it only flags csoundWantsPrepare_ and asks paramHandoff_ for the
+    // async update; the actual
     // std::thread launch happens in handleAsyncUpdate (message thread, same
     // pattern as the CC-Learn / XL-button requests below). Mirrors
     // samplerReprepareThread's shape but is a one-shot compile, not a
@@ -1819,10 +1837,6 @@ private:
     // lock-free). Nothing about the recorder reaches back into this processor, so
     // recording is editor-independent and shutdown-safe.
     std::atomic<bool> eventLogEnabled_ { false };
-    // Set just before a known-origin setValueNotifyingHost call (CC-Learn today),
-    // read-and-cleared inside parameterChanged() — mirrors midiTouchPacked_'s
-    // "last writer" idiom. -1 = no hint recorded → defaults to HostAutomation.
-    std::atomic<int>  eventLogOriginHint_ { -1 };
     // Suppresses per-param ParamEvents during a bulk preset/state load (one
     // PresetLoaded marker is emitted instead) — see beginBulkParamLoad().
     std::atomic<bool> eventLogSuppressParamEvents_ { false };
@@ -2450,9 +2464,10 @@ private:
 
     // XL DAW-mode buttons (CC 37-52, ch1) → transport/actions. handleXLButtonPress
     // runs on the AUDIO thread (on a button press): it raises an atomic request and
-    // triggerAsyncUpdate()s — the actual setValueNotifyingHost runs on the message
-    // thread in handleAsyncUpdate() (it locks, so it must never run on the audio
-    // thread). Panic uses the existing midiPanicRequested atomic.
+    // asks paramHandoff_ for the async update (triggerAsyncUpdate itself posts to
+    // the message queue under a lock) — the actual setValueNotifyingHost runs on
+    // the message thread in handleAsyncUpdate() (it locks, so it must never run on
+    // the audio thread). Panic uses the existing midiPanicRequested atomic.
     void handleXLButtonPress(int cc);
     juce::RangedAudioParameter* seqRunningParam_    = nullptr;  // resolved once (ctor)
     juce::RangedAudioParameter* genSeqRunningParam_ = nullptr;
