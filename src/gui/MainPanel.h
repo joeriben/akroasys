@@ -341,6 +341,7 @@ private:
     void endReplayUi(const juce::String& status);       // overlay down, buttons back
     juce::String suggestedExportBaseName() const;   // filename proposed in the WAV save dialog
     void loadDefaultPreset();
+    void adoptSettledSession();   // #29: a new editor over a settled session
     void loadInitPreset();
     bool savePresetToFile(const juce::File& file, bool includeInferenceCache = true);
     bool loadPresetFromFile(const juce::File& file);

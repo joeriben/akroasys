@@ -4896,7 +4896,10 @@ void MainPanel::loadDefaultPreset()
     // on every reopen of a session without neural audio. A host restore claims
     // this first (setStateInformation), so a restored project keeps its state.
     if (! processorRef.claimInitialPatch())
+    {
+        adoptSettledSession();
         return;
+    }
 
     // Only load if no audio present (fresh launch, not DAW session restore)
     if (processorRef.getGeneratedAudio().getNumSamples() > 0)
@@ -4919,6 +4922,36 @@ void MainPanel::loadDefaultPreset()
 
     // First launch or DAW: use the same clean state as the Init button.
     loadInitPreset();
+}
+
+void MainPanel::adoptSettledSession()
+{
+    // An editor opened over a session that is already settled — the plugin
+    // window reopened, or a project the host restored (#29). Nothing is loaded,
+    // but this editor is new: its panel came from the machine-wide UI setting
+    // and its LRO card is blank. Init used to hide that by resetting the
+    // session; now the panel follows the engine that is sounding, and the card,
+    // the prompt editor, the Re-Prompt chain and the preset name follow the
+    // session, the way a preset load sets them (applyLoadedPreset).
+    // persist=false: reopening a window must not rewrite the global default.
+    const int em = static_cast<int>(
+        processorRef.getValueTreeState().getRawParameterValue(PID::engineMode)->load());
+    const bool sessionIsLro = (em == static_cast<int>(EngineMode::Lco)
+                               || em == static_cast<int>(EngineMode::Csound));
+    if (oscEasyMode == sessionIsLro)
+        setOscEasyMode(! sessionIsLro, /*persist=*/false);
+
+    if (em == static_cast<int>(EngineMode::Csound))
+    {
+        const auto prompt = processorRef.getCsoundPrompt();
+        if (prompt.isNotEmpty())
+            promptPanel.setLcoPrompt(prompt);
+        promptPanel.adoptRecalledOrchestra(prompt, processorRef.getCsoundReading());
+        promptPanel.setLcoRecalledTrace(prompt, processorRef.getCsoundReading(), {},
+                                        processorRef.getCsoundParamsText());
+    }
+
+    statusBar.setPresetName(getCurrentPresetDisplayName());
 }
 
 void MainPanel::loadInitPreset()
