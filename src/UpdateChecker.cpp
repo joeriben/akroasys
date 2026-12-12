@@ -88,7 +88,70 @@ UpdateChecker::UpdateChecker(juce::String currentVersion)
 
 UpdateChecker::~UpdateChecker()
 {
-    stopThread(4000);
+    // The owner normally joins first (cancelAndWait with a bound, leaking the
+    // object if that fails); this only waits, it never kills — see cancelAndWait.
+    cancelAndWait(-1);
+}
+
+bool UpdateChecker::cancelAndWait(int timeoutMs)
+{
+    signalThreadShouldExit();
+    {
+        const juce::ScopedLock sl(streamLock_);
+        cancelled_ = true;
+       #if ! JUCE_WINDOWS
+        // Not on Windows: JUCE's WinINet cancel() closes the handles under its
+        // lock while the worker's own failure path closes them without it
+        // (juce_Network_windows.cpp closeConnection), so a cross-thread cancel
+        // can close one handle twice. WinINet bounds every phase itself there:
+        // JUCE sets the connect, receive and send timeouts to the same 5 s.
+        //
+        // On curl (Linux) cancel() can itself wait: while a DNS lookup is still
+        // in flight, libcurl's threaded resolver is joined inside
+        // curl_multi_remove_handle until getaddrinfo returns (JUCE never sets
+        // CURLOPT_QUICK_EXIT). That holds the caller for the resolver's own
+        // timeout, never longer and never with a killed thread.
+        if (activeStream_ != nullptr)
+            activeStream_->cancel();
+       #endif
+    }
+    return waitForThreadToExit(timeoutMs);
+}
+
+juce::String UpdateChecker::fetchReleasesJson()
+{
+    // Same request URL::createInputStream(inAddress, 5 s connect timeout, extra
+    // headers) built, made directly so cancelAndWait() can reach the stream.
+    juce::WebInputStream stream(juce::URL(kReleasesApiUrl), false);
+    stream.withExtraHeaders("User-Agent: akroasys-UpdateChecker\r\nAccept: application/vnd.github+json")
+          .withConnectionTimeout(5000);
+
+    {
+        const juce::ScopedLock sl(streamLock_);
+        if (cancelled_)
+            return {};
+        activeStream_ = &stream;
+    }
+
+    // Unpublish before the stream goes out of scope — on every exit, a throw
+    // from connect or the read included — so a concurrent cancel never touches
+    // a destroyed stream. Declared after `stream`, so it runs first. cancel()
+    // runs under this lock, so once this has the lock no cancel is inside the
+    // stream any more.
+    struct Unpublish
+    {
+        UpdateChecker& owner;
+        ~Unpublish()
+        {
+            const juce::ScopedLock sl(owner.streamLock_);
+            owner.activeStream_ = nullptr;
+        }
+    } unpublish { *this };
+
+    juce::String body;
+    if (stream.connect(nullptr) && ! stream.isError() && ! threadShouldExit())
+        body = stream.readEntireStreamAsString();
+    return body;
 }
 
 bool UpdateChecker::isNewer(const juce::String& latestTag, const juce::String& current)
@@ -98,16 +161,7 @@ bool UpdateChecker::isNewer(const juce::String& latestTag, const juce::String& c
 
 void UpdateChecker::run()
 {
-    juce::URL url(kReleasesApiUrl);
-    auto opts = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-                    .withConnectionTimeoutMs(5000)
-                    .withExtraHeaders("User-Agent: akroasys-UpdateChecker\r\nAccept: application/vnd.github+json");
-
-    auto stream = url.createInputStream(opts);
-    if (stream == nullptr || threadShouldExit())
-        return;
-
-    const auto body = stream->readEntireStreamAsString();
+    const auto body = fetchReleasesJson();
     if (threadShouldExit() || body.isEmpty())
         return;
 

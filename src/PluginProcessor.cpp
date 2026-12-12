@@ -779,10 +779,19 @@ T5ynthProcessor::~T5ynthProcessor()
 
     // Join the update-check thread before it (or its members) go away. Its result
     // callback only holds a shared_ptr to updateState_, never `this`, so even a
-    // callAsync that was already queued before stopThread() joins is harmless —
-    // it just writes into a still-live, otherwise-unread UpdateState.
-    if (updateChecker_)
-        updateChecker_->stopThread(4000);
+    // callAsync that was already queued before the join is harmless — it just
+    // writes into a still-live, otherwise-unread UpdateState.
+    //
+    // Never stopThread(timeout): a thread that misses the timeout is killed, and
+    // on Linux/glibc that kill aborts the process (the VST3 moduleinfo helper died
+    // exactly 4 s after loading the plugin while the GitHub request was still
+    // reading). cancelAndWait aborts the request, so the thread normally returns
+    // within a second or two. If it still has not returned, LEAK the checker
+    // instead of killing it: the thread touches only the checker's own members
+    // and the shared UpdateState, so a leaked one finishes harmlessly as long as
+    // the module stays loaded.
+    if (updateChecker_ && ! updateChecker_->cancelAndWait(10000))
+        updateChecker_.release();   // deliberate leak — see above
 
     // The writer thread is fully self-contained (owns its FIFOs + file), so a clean
     // join just deletes it. On the pathological path where stopThread(4000) times
