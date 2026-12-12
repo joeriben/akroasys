@@ -1306,16 +1306,23 @@ private:
     // std::thread member functions concurrently on the same object from two
     // threads is itself UB, independent of what CsoundEngine does). This
     // mutex serializes: (a) all csoundCompileThread_ join/joinable/reassign
-    // sequences, (b) every CsoundEngine::prepare() call on EITHER engine, from
-    // whichever thread makes it, and — Phase 2 (S8) — (c) every read/write of
-    // the pending orchestra-swap text/snapshot/generation counters just below
-    // (never touched by the audio thread at all: S8 "text/snapshot live
-    // entirely on the compile side"). Held for ~100ms-400ms at most (compile +
-    // the ~0.25s S3 prime, when a swap is involved), only in the rare
-    // interleaving where a live engine-mode switch / orchestra-swap request
-    // and a host prepareToPlay overlap — never on the audio thread itself.
-    // `mutable` so the const csoundCompileError() status accessor can lock it.
+    // sequences and (b) every CsoundEngine::prepare() call on EITHER engine,
+    // from whichever thread makes it. The pending orchestra-swap text/snapshot/
+    // generation counters below used to be its (c), and that made every
+    // orchestra request and every compile-status poll on the message thread
+    // wait out a whole compile (#37): the
+    // compile thread holds this mutex across prepare() + the S3 prime, ~100 ms
+    // to over a second. Those fields now live under csoundRequestMutex_, which
+    // nothing holds across anything slow. handleAsyncUpdate takes THIS mutex
+    // only with try_lock: a holder is a compile thread, which re-triggers the
+    // async update when it finishes, or prepareToPlay, which does so when
+    // csoundLaunchRecheckOwed_ says a pass was skipped — so the message thread
+    // never blocks on it. Never taken on the audio thread.
     mutable std::mutex csoundLifecycleMutex_;
+    // Set by a handleAsyncUpdate pass that found csoundLifecycleMutex_ held and
+    // skipped its Csound launch decisions; prepareToPlay consumes it and
+    // re-triggers the async update once it has released the mutex.
+    std::atomic<bool> csoundLaunchRecheckOwed_ { false };
     std::thread csoundCompileThread_;
     std::atomic<bool> csoundCompileInFlight_ { false };
     std::atomic<bool> csoundWantsPrepare_ { false };
@@ -1327,8 +1334,12 @@ private:
     int csoundLastWritePos_ = 0;
 
     // ── Csound orchestra swap (Phase-2 spec S4/S8) ──────────────────────────
-    // Pending request state: compile-thread-only data, guarded by
-    // csoundLifecycleMutex_ above, NEVER touched by the audio thread.
+    // Pending request state, guarded by csoundRequestMutex_ (#37), NEVER
+    // touched by the audio thread: the text, the epoch/freq snapshot, both
+    // generation counters and the compile error text below. Held only for a
+    // copy or a counter update, never across a compile. Lock order: where both
+    // are held, csoundLifecycleMutex_ first, then this one; never the reverse.
+    mutable std::mutex csoundRequestMutex_;
     juce::String csoundPendingOrchestraText_;
     // Mirror of the line above for GUI readers (getCsoundOrchestraText), with a
     // mutex of its own that is never held across anything slow. The lifecycle
@@ -2548,6 +2559,14 @@ public:
      *  engine yet), which never sets csoundSwapPending()/csoundSwapFading() at
      *  all since there is nothing to fade from. */
     bool csoundCompileInFlight() const { return csoundCompileInFlight_.load(std::memory_order_acquire); }
+    /** Message thread: a requestCsoundOrchestra() call has not been launched as
+     *  a compile yet — it waits for the async update, for a compile in flight
+     *  to finish or for a swap to be consumed (#37). A watch must count this as
+     *  busy: a request that superseded a running compile leaves a gap between
+     *  that compile ending and its own launch in which the other three signals
+     *  are all false, and a watch resolving there reports the superseded
+     *  compile's outcome for the new request. */
+    bool csoundSwapQueued() const;
 
 
 private:

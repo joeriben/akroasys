@@ -2618,9 +2618,14 @@ void PromptPanel::pollCsoundCompile()
         return;
     }
 
+    // csoundSwapQueued: a request not launched yet. Without it, a request that
+    // superseded a running compile let this watch resolve in the gap between
+    // that compile ending and the new one starting — "compiled" for an
+    // orchestra nobody had compiled, and its own failure never shown (#37).
     const bool busyNow = processorRef.csoundCompileInFlight()
                        || processorRef.csoundSwapPending()
-                       || processorRef.csoundSwapFading();
+                       || processorRef.csoundSwapFading()
+                       || processorRef.csoundSwapQueued();
 
     if (busyNow)
     {

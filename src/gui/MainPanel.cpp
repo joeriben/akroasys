@@ -3687,11 +3687,9 @@ void MainPanel::restoreLcoSnapshot(const LcoSnapshot& snapshot)
     // Force Csound -- a slot can be recalled in the LCO before anything was ever
     // authored this session -- while the Snap fade still holds the sound, then
     // open it: everything above is what the recall itself writes into the sound.
-    // What follows is the panel and the orchestra hand-off, and requestCsoundOrchestra
-    // waits on csoundLifecycleMutex_, which a compile in flight holds for over a
-    // second; a held note must not sit in the silence for that. The recalled
-    // orchestra itself arrives through the engine's own crossfaded swap, as a
-    // bake's does.
+    // What follows is the panel and the orchestra hand-off; a held note must not
+    // sit in the Snap fade's silence for any of it. The recalled orchestra itself
+    // arrives through the engine's own crossfaded swap, as a bake's does.
     processorRef.forceCsoundEngineMode();
     processorRef.snapFadeIn();
 

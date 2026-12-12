@@ -2945,19 +2945,26 @@ void T5ynthProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
                 activeOrchestraTextAtLoad.empty() ? nullptr : activeOrchestraTextAtLoad.c_str(),
                 lroOsFactor_.load(std::memory_order_relaxed));
 
-        // Rewind the started-generation marker (generation counters are only
-        // ever touched under csoundLifecycleMutex_, held here) so it no longer
-        // matches csoundSwapRequestGeneration_ — handleAsyncUpdate's
-        // wantsNewSwapCompile sees the pending request as unconsumed again and
-        // recompiles csoundPendingOrchestraText_ (untouched above) into the
-        // proper swap path: priming + fade, or instant-adopt if the active
-        // engine isn't ready.
+        // Rewind the started-generation marker (generation counters live under
+        // csoundRequestMutex_, taken here inside the lifecycle mutex — the one
+        // lock order) so it no longer matches csoundSwapRequestGeneration_ —
+        // handleAsyncUpdate's wantsNewSwapCompile sees the pending request as
+        // unconsumed again and recompiles csoundPendingOrchestraText_
+        // (untouched above) into the proper swap path: priming + fade, or
+        // instant-adopt if the active engine isn't ready.
         if (csoundDroppedUnconsumedSwap)
+        {
+            std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
             csoundSwapStartedGeneration_ = csoundSwapRequestGeneration_ - 1;
+        }
     }
     // Outside the lock (matches handleAsyncUpdate's own compile-thread pattern):
-    // wake the message thread to actually launch the re-armed swap compile.
-    if (csoundDroppedUnconsumedSwap)
+    // wake the message thread to actually launch the re-armed swap compile, and
+    // to re-run any Csound launch decision a pass skipped because this held the
+    // lifecycle mutex (csoundLaunchRecheckOwed_). Both read in full, no `||`
+    // short-circuit, so the owed flag is always consumed here.
+    const bool csoundRecheckOwed = csoundLaunchRecheckOwed_.exchange(false, std::memory_order_acq_rel);
+    if (csoundDroppedUnconsumedSwap || csoundRecheckOwed)
         triggerAsyncUpdate();
 
     // Phase-2 fade mix buffers (spec S5/S8): preallocated here (message/setup
@@ -3115,17 +3122,20 @@ bool T5ynthProcessor::requestCsoundOrchestra(const juce::String& orchestraText)
 
     {
         // UI mirror of the pending text, under its OWN short-lived lock (see
-        // getCsoundOrchestraText): csoundLifecycleMutex_ below is held by the
-        // compile thread across prepare() + primeForTakeover — over a second of
-        // Csound warmup — so a GUI reader that took it would freeze the message
-        // thread for the rest of every swap. Written here, in the same call that
-        // writes csoundPendingOrchestraText_, so the two never disagree.
+        // getCsoundOrchestraText). Written here, in the same call that writes
+        // csoundPendingOrchestraText_, so the two never disagree.
         std::lock_guard<std::mutex> textLock(csoundOrchestraTextMutex_);
         csoundOrchestraTextForUi_ = migratedText;
     }
 
     {
-        std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+        // csoundRequestMutex_, not csoundLifecycleMutex_ (#37): the compile
+        // thread holds the lifecycle mutex across prepare() + primeForTakeover,
+        // and every request site (bake landing, snapshot recall, cache install,
+        // Stop's give-back) is on the message thread, which froze for the rest
+        // of that compile. A request arriving mid-compile just re-writes the
+        // pending slot; the compile then finds itself superseded (latest wins).
+        std::lock_guard<std::mutex> lock(csoundRequestMutex_);
         csoundPendingOrchestraText_ = migratedText;
         std::memcpy(csoundPendingEpochs_, epochs, sizeof(csoundPendingEpochs_));
         std::memcpy(csoundPendingFreqs_, freqs, sizeof(csoundPendingFreqs_));
@@ -3143,9 +3153,17 @@ bool T5ynthProcessor::requestCsoundOrchestra(const juce::String& orchestraText)
     return true;
 }
 
+bool T5ynthProcessor::csoundSwapQueued() const
+{
+    std::lock_guard<std::mutex> lock(csoundRequestMutex_);
+    return csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
+}
+
 juce::String T5ynthProcessor::csoundCompileError() const
 {
-    std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+    // Polled by PromptPanel's compile-window timer on the message thread, so
+    // the short request lock, never the one a compile holds (#37).
+    std::lock_guard<std::mutex> lock(csoundRequestMutex_);
     return csoundCompileErrorText_;
 }
 
@@ -3224,10 +3242,10 @@ bool T5ynthProcessor::restoreLanguageEngineMode()
 bool T5ynthProcessor::hasCsoundOrchestra() const
 {
     // Reads the UI mirror, not csoundPendingOrchestraText_: same value (both are
-    // written by the same requestCsoundOrchestra call), but this one is asked on
-    // the message thread by the T5osc/LCO toggle, and csoundLifecycleMutex_ is
-    // held by the compile thread across a full Csound prepare + warmup — the
-    // toggle would freeze for the rest of the swap.
+    // written by the same requestCsoundOrchestra call). The mirror's own lock
+    // is the narrowest there is for a message-thread reader like the T5osc/LCO
+    // toggle; the pending text used to sit under the lock a compile holds for
+    // a whole prepare + warmup (#37).
     std::lock_guard<std::mutex> lock(csoundOrchestraTextMutex_);
     return csoundOrchestraTextForUi_.isNotEmpty();
 }
@@ -10366,7 +10384,7 @@ void T5ynthProcessor::writeState(juce::MemoryBlock& destData, bool withLro)
     {
         juce::String pendingOrchestraText;
         {
-            std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+            std::lock_guard<std::mutex> lock(csoundRequestMutex_);
             pendingOrchestraText = csoundPendingOrchestraText_;
         }
         xml->setAttribute("csoundOrchestra", pendingOrchestraText);
@@ -11772,13 +11790,13 @@ juce::String T5ynthProcessor::exportJsonPreset() const
     // (the active engine's compiled text catches up to what was pending), so
     // this is a strict improvement with no behavior change in the settled
     // state. Locked because csoundPendingOrchestraText_ is written under
-    // csoundLifecycleMutex_ from requestCsoundOrchestra(), which may run on
+    // csoundRequestMutex_ from requestCsoundOrchestra(), which may run on
     // a different thread than this (const, but the mutex is `mutable`) call.
     if (getInt(PID::engineMode) == static_cast<int>(EngineMode::Csound))
     {
         juce::String pendingOrchestraText;
         {
-            std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+            std::lock_guard<std::mutex> lock(csoundRequestMutex_);
             pendingOrchestraText = csoundPendingOrchestraText_;
         }
         engine->setProperty("csound_orchestra", pendingOrchestraText);
@@ -13446,13 +13464,13 @@ void T5ynthProcessor::handleAsyncUpdate()
     // Aftertouch → Cache, LRO side. Out through the editor like the neural one:
     // installing a slot is only half done in this processor.
     //
-    // And it WAITS rather than blocking. requestCsoundOrchestra takes
-    // csoundLifecycleMutex_, which the compile thread holds across a full Csound
-    // prepare and warmup - over a second - so calling it from a performance
-    // gesture would freeze the whole GUI for that long, on a control the player
-    // is holding. So the newest position is kept and installed when the swap is
-    // free; the swap's own completion comes back through here (it re-triggers to
-    // let a request that arrived during the fade start), so nothing is stranded.
+    // And it WAITS for a free swap. This began as the way around a request that
+    // blocked the message thread for a whole compile; requestCsoundOrchestra no
+    // longer does (#37), and the wait stays because it keeps only the NEWEST
+    // position and installs that one, so a gesture travelling through the cache
+    // compiles where it rests rather than queueing every slot it passed. The
+    // swap's own completion comes back through here (it re-triggers to let a
+    // request that arrived during the fade start), so nothing is stranded.
     {
         // No ordering between the mailbox and the cancel is needed, and none is
         // attempted: the press carries the serial it was made under, the cancel
@@ -13563,55 +13581,77 @@ void T5ynthProcessor::handleAsyncUpdate()
     // session that never calls requestCsoundOrchestra() never moves
     // csoundActiveIdx_ off 0, so this is exactly Phase 1's single-engine
     // bootstrap, just indexed.
-    if (csoundWantsPrepare_.exchange(false, std::memory_order_acq_rel))
+    // #37: try_lock, never a blocking lock, here and in the two blocks below. A
+    // holder is a compile thread (it re-triggers this async update when it is
+    // done) or prepareToPlay (it re-triggers once it releases, through
+    // csoundLaunchRecheckOwed_); waiting it out on the message thread froze the
+    // UI for up to a whole compile. A skipped bootstrap re-arms its own flag.
+    // The owed flag is raised BEFORE each try_lock and never lowered here:
+    // raised after a failed attempt, prepareToPlay could release and read it
+    // in between and the skipped decision would wait for an unrelated update.
+    // A flag left standing after a successful attempt costs one spare async
+    // update at the next prepareToPlay.
     {
-        std::lock_guard<std::mutex> csoundLock(csoundLifecycleMutex_);
-        const bool stillWantsCsound =
-            static_cast<int>(paramCache.engineMode->load()) == static_cast<int>(EngineMode::Csound);
-        const int activeIdx = csoundActiveIdx_.load(std::memory_order_relaxed);
-        // Skip the built-in bootstrap entirely when a custom-orchestra swap
-        // request is already queued (Phase 5, SPEC_phase4_5_csound_llm_
-        // preset.md: "no ready active engine -> instant adopt without fade").
-        // Without this guard a prompt-authored requestCsoundOrchestra() call
-        // that arrives before the FIRST bootstrap compile has run would still
-        // get the built-in orchestra compiled into activeIdx first, then
-        // immediately need the swap-compile block below to replace it via a
-        // fade — audible built-in-then-custom churn on the very first note,
-        // instead of the custom orchestra landing directly.
-        const bool swapAlreadyQueued = csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
-        if (stillWantsCsound && ! csoundEngines_[activeIdx].isReady()
-            && ! csoundCompileInFlight_.load(std::memory_order_acquire)
-            && ! swapAlreadyQueued)
+        std::unique_lock<std::mutex> bootstrapLock(csoundLifecycleMutex_, std::defer_lock);
+        if (csoundWantsPrepare_.exchange(false, std::memory_order_acq_rel))
         {
-            // A std::thread object must be joined or detached before a new one
-            // is move-assigned onto it; a previous compile's thread, if any,
-            // has already signalled done via csoundCompileInFlight_ above, so
-            // this join is immediate (not a stall).
-            if (csoundCompileThread_.joinable())
-                csoundCompileThread_.join();
-
-            const double sr = getSampleRate();
-            const int blockSize = getBlockSize();
-            // Captured by value alongside sr/blockSize so the compile thread uses
-            // the factor that was current when the job was queued.
-            const int lroOs = lroOsFactor_.load(std::memory_order_relaxed);
-            if (sr > 0.0 && blockSize > 0)
+            csoundLaunchRecheckOwed_.store(true, std::memory_order_release);
+            if (! bootstrapLock.try_lock())
+                csoundWantsPrepare_.store(true, std::memory_order_release);
+        }
+        if (bootstrapLock.owns_lock())
+        {
+            const bool stillWantsCsound =
+                static_cast<int>(paramCache.engineMode->load()) == static_cast<int>(EngineMode::Csound);
+            const int activeIdx = csoundActiveIdx_.load(std::memory_order_relaxed);
+            // Skip the built-in bootstrap entirely when a custom-orchestra swap
+            // request is already queued (Phase 5, SPEC_phase4_5_csound_llm_
+            // preset.md: "no ready active engine -> instant adopt without fade").
+            // Without this guard a prompt-authored requestCsoundOrchestra() call
+            // that arrives before the FIRST bootstrap compile has run would still
+            // get the built-in orchestra compiled into activeIdx first, then
+            // immediately need the swap-compile block below to replace it via a
+            // fade — audible built-in-then-custom churn on the very first note,
+            // instead of the custom orchestra landing directly.
+            bool swapAlreadyQueued = false;
             {
-                csoundCompileInFlight_.store(true, std::memory_order_release);
-                csoundCompileThread_ = std::thread([this, sr, blockSize, activeIdx, lroOs]
+                std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
+                swapAlreadyQueued = csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
+            }
+            if (stillWantsCsound && ! csoundEngines_[activeIdx].isReady()
+                && ! csoundCompileInFlight_.load(std::memory_order_acquire)
+                && ! swapAlreadyQueued)
+            {
+                // A std::thread object must be joined or detached before a new one
+                // is move-assigned onto it; a previous compile's thread, if any,
+                // has already signalled done via csoundCompileInFlight_ above, so
+                // this join is immediate (not a stall).
+                if (csoundCompileThread_.joinable())
+                    csoundCompileThread_.join();
+
+                const double sr = getSampleRate();
+                const int blockSize = getBlockSize();
+                // Captured by value alongside sr/blockSize so the compile thread uses
+                // the factor that was current when the job was queued.
+                const int lroOs = lroOsFactor_.load(std::memory_order_relaxed);
+                if (sr > 0.0 && blockSize > 0)
                 {
+                    csoundCompileInFlight_.store(true, std::memory_order_release);
+                    csoundCompileThread_ = std::thread([this, sr, blockSize, activeIdx, lroOs]
                     {
-                        std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
-                        csoundEngines_[activeIdx].prepare(sr, blockSize, nullptr, lroOs);   // built-in orchestra
-                    }
-                    csoundCompileInFlight_.store(false, std::memory_order_release);
-                    // Phase-2 extension: a requestCsoundOrchestra() call that
-                    // arrived while this bootstrap compile ran would otherwise be
-                    // stranded (both job kinds share csoundCompileInFlight_) until
-                    // some UNRELATED async update happened to fire next. Re-check
-                    // now so a queued swap starts promptly.
-                    triggerAsyncUpdate();
-                });
+                        {
+                            std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+                            csoundEngines_[activeIdx].prepare(sr, blockSize, nullptr, lroOs);   // built-in orchestra
+                        }
+                        csoundCompileInFlight_.store(false, std::memory_order_release);
+                        // Phase-2 extension: a requestCsoundOrchestra() call that
+                        // arrived while this bootstrap compile ran would otherwise be
+                        // stranded (both job kinds share csoundCompileInFlight_) until
+                        // some UNRELATED async update happened to fire next. Re-check
+                        // now so a queued swap starts promptly.
+                        triggerAsyncUpdate();
+                    });
+                }
             }
         }
     }
@@ -13633,13 +13673,20 @@ void T5ynthProcessor::handleAsyncUpdate()
     {
         juce::String lroReconcileText;
         bool lroNeedsSwap = false;
+        csoundLaunchRecheckOwed_.store(true, std::memory_order_release);   // #37, see above
+        std::unique_lock<std::mutex> csoundLock(csoundLifecycleMutex_, std::try_to_lock);
+        if (csoundLock.owns_lock())
         {
-            std::lock_guard<std::mutex> csoundLock(csoundLifecycleMutex_);
             auto& activeEngine = csoundEngines_[csoundActiveIdx_.load(std::memory_order_relaxed)];
             const int wantedFactor = CsoundEngine::effectiveOversampleFactor(
                 getSampleRate(), lroOsFactor_.load(std::memory_order_relaxed));
+            bool noSwapQueued = false;
+            {
+                std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
+                noSwapQueued = csoundSwapRequestGeneration_ == csoundSwapStartedGeneration_;
+            }
             if (! csoundCompileInFlight_.load(std::memory_order_acquire)
-                && csoundSwapRequestGeneration_ == csoundSwapStartedGeneration_
+                && noSwapQueued
                 && activeEngine.isReady()
                 && activeEngine.oversampleFactor() != wantedFactor)
             {
@@ -13651,9 +13698,10 @@ void T5ynthProcessor::handleAsyncUpdate()
                 lroReconcileText = juce::String(activeEngine.orchestraText());
                 lroNeedsSwap = true;
             }
+            csoundLock.unlock();
         }
-        // Outside the lock: requestCsoundOrchestra takes csoundLifecycleMutex_
-        // itself, and it is not recursive.
+        // After the lifecycle lock is released, so the request (request lock
+        // only) never extends a hold the compile thread may be waiting on.
         if (lroNeedsSwap)
             requestCsoundOrchestra(lroReconcileText);
     }
@@ -13668,14 +13716,20 @@ void T5ynthProcessor::handleAsyncUpdate()
     // (not gated behind midiLearnActive below), since triggerAsyncUpdate() is
     // also how a fade-completion or a superseded compile re-arms this check.
     {
-        std::lock_guard<std::mutex> csoundLock(csoundLifecycleMutex_);
+        csoundLaunchRecheckOwed_.store(true, std::memory_order_release);   // #37, see above
+        std::unique_lock<std::mutex> csoundLock(csoundLifecycleMutex_, std::try_to_lock);
 
-        const bool wantsNewSwapCompile = csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
+        bool wantsNewSwapCompile = false;
+        if (csoundLock.owns_lock())
+        {
+            std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
+            wantsNewSwapCompile = csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
+        }
         const bool freeToStartSwap = ! csoundCompileInFlight_.load(std::memory_order_acquire)
                                    && ! csoundSwapPending_.load(std::memory_order_acquire)
                                    && ! csoundSwapFading_.load(std::memory_order_acquire);
 
-        if (wantsNewSwapCompile && freeToStartSwap)
+        if (csoundLock.owns_lock() && wantsNewSwapCompile && freeToStartSwap)
         {
             if (csoundCompileThread_.joinable())
                 csoundCompileThread_.join();
@@ -13684,6 +13738,10 @@ void T5ynthProcessor::handleAsyncUpdate()
             const int blockSize = getBlockSize();
             if (sr > 0.0 && blockSize > 0)
             {
+                // The request is read once, under its own lock, and the launch
+                // claims it there: a request arriving after this copy bumps the
+                // generation again and is picked up when this compile ends.
+                std::unique_lock<std::mutex> requestLock(csoundRequestMutex_);
                 const uint64_t myGeneration = csoundSwapRequestGeneration_;
                 csoundSwapStartedGeneration_ = myGeneration;
                 // The engine that is INACTIVE right now — stable for the whole
@@ -13708,6 +13766,7 @@ void T5ynthProcessor::handleAsyncUpdate()
                 std::array<float, CsoundEngine::kMaxVoices> epochsCopy, freqsCopy;
                 std::memcpy(epochsCopy.data(), csoundPendingEpochs_, sizeof(csoundPendingEpochs_));
                 std::memcpy(freqsCopy.data(), csoundPendingFreqs_, sizeof(csoundPendingFreqs_));
+                requestLock.unlock();
 
                 const int lroOs = lroOsFactor_.load(std::memory_order_relaxed);
                 csoundCompileInFlight_.store(true, std::memory_order_release);
@@ -13737,7 +13796,7 @@ void T5ynthProcessor::handleAsyncUpdate()
                     // text instead. Never publish a stale swap target.
                     bool stillCurrent = false;
                     {
-                        std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+                        std::lock_guard<std::mutex> lock(csoundRequestMutex_);
                         stillCurrent = (myGeneration == csoundSwapRequestGeneration_);
                         if (stillCurrent)
                             csoundCompileErrorText_ = ok ? juce::String()

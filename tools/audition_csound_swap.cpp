@@ -6,8 +6,9 @@
 // AudioProcessor/APVTS host lifecycle impractical for an offline tool). The
 // SwapRig below is a literal, faithful mirror of PluginProcessor.h/.cpp's
 // Phase-2 additions: two engines + csoundActiveIdx_, the pending-swap/
-// latest-wins compile state machine (csoundLifecycleMutex_,
-// csoundSwapRequestGeneration_/csoundSwapStartedGeneration_,
+// latest-wins compile state machine (csoundLifecycleMutex_ around prepare(),
+// taken with try_lock by the launch since #37; csoundRequestMutex_ around the
+// pending text and csoundSwapRequestGeneration_/csoundSwapStartedGeneration_,
 // csoundCompileInFlight_, csoundSwapPending_/csoundSwapFading_), and the
 // audio-thread fade math (per-sub-range equal-power gain lerp into
 // csoundMixBufs_) -- same variable names/shapes, so a reviewer can diff this
@@ -297,8 +298,11 @@ struct SwapRig
 
     std::atomic<int> csoundActiveIdx_ { 0 };
 
-    // Swap request/compile state -- mirrors PluginProcessor.h exactly.
+    // Swap request/compile state -- mirrors PluginProcessor.h exactly. The
+    // request fields below are under csoundRequestMutex_ (#37); the lifecycle
+    // mutex guards prepare() and the thread handle. Lock order: lifecycle first.
     mutable std::mutex csoundLifecycleMutex_;
+    mutable std::mutex csoundRequestMutex_;
     std::thread csoundCompileThread_;
     std::atomic<bool> csoundCompileInFlight_ { false };
 
@@ -418,7 +422,7 @@ struct SwapRig
     int  getActiveIdx() const { return csoundActiveIdx_.load(std::memory_order_acquire); }
     juce::String getError() const
     {
-        std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+        std::lock_guard<std::mutex> lock(csoundRequestMutex_);
         return csoundCompileErrorText_;
     }
 
@@ -433,7 +437,9 @@ struct SwapRig
         vm.snapshotCsoundState(epochs, freqs, bp.performancePitchRatio);
 
         {
-            std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+            // The request lock only, as in production (#37): a request made while
+            // a compile holds the lifecycle mutex returns at once.
+            std::lock_guard<std::mutex> lock(csoundRequestMutex_);
             csoundPendingOrchestraText_ = juce::String(orchestraText);
             std::memcpy(csoundPendingEpochs_, epochs, sizeof(csoundPendingEpochs_));
             std::memcpy(csoundPendingFreqs_, freqs, sizeof(csoundPendingFreqs_));
@@ -453,9 +459,18 @@ struct SwapRig
     // instant-adopt path at all, see case 7).
     void maybeStartCompile()
     {
-        std::lock_guard<std::mutex> csoundLock(csoundLifecycleMutex_);
+        // try_lock, as handleAsyncUpdate does since #37: a skipped launch is
+        // picked up by the next call (here: the driver's poll loops and the
+        // fade-completion branch, standing in for the re-triggered async update).
+        std::unique_lock<std::mutex> csoundLock(csoundLifecycleMutex_, std::try_to_lock);
+        if (! csoundLock.owns_lock())
+            return;
 
-        const bool wantsNewSwapCompile = csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
+        bool wantsNewSwapCompile = false;
+        {
+            std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
+            wantsNewSwapCompile = csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
+        }
         const bool freeToStartSwap = ! csoundCompileInFlight_.load(std::memory_order_acquire)
                                    && ! csoundSwapPending_.load(std::memory_order_acquire)
                                    && ! csoundSwapFading_.load(std::memory_order_acquire);
@@ -465,6 +480,7 @@ struct SwapRig
         if (csoundCompileThread_.joinable())
             csoundCompileThread_.join();
 
+        std::unique_lock<std::mutex> requestLock(csoundRequestMutex_);
         const uint64_t myGeneration = csoundSwapRequestGeneration_;
         csoundSwapStartedGeneration_ = myGeneration;
         // The engine that is INACTIVE right now -- stable for the whole
@@ -487,6 +503,7 @@ struct SwapRig
         std::array<float, CsoundEngine::kMaxVoices> epochsCopy, freqsCopy;
         std::memcpy(epochsCopy.data(), csoundPendingEpochs_, sizeof(csoundPendingEpochs_));
         std::memcpy(freqsCopy.data(), csoundPendingFreqs_, sizeof(csoundPendingFreqs_));
+        requestLock.unlock();
 
         csoundCompileInFlight_.store(true, std::memory_order_release);
         csoundCompileThread_ = std::thread([this, targetIdx, activeReadyBefore,
@@ -509,7 +526,7 @@ struct SwapRig
 
             bool stillCurrent = false;
             {
-                std::lock_guard<std::mutex> lock(csoundLifecycleMutex_);
+                std::lock_guard<std::mutex> lock(csoundRequestMutex_);
                 stillCurrent = (myGeneration == csoundSwapRequestGeneration_);
                 if (stillCurrent)
                     csoundCompileErrorText_ = ok ? juce::String()
