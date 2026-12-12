@@ -126,6 +126,10 @@ public:
      *  not, is refused while a pass runs that may still land
      *  (MainPanel::activateSnapshot, lroPassWillLand). */
     void dropLroPassInFlight() { ++lroLoadSeq_; }
+    /** A preset load or Init has replaced the LRO cache (#38). A pass asked
+     *  before then still lands where the load lets it, but its result is no
+     *  longer offered to that cache: it belongs to the loaded file. */
+    void lroCacheReplacedByLoad() { ++lroCacheLoadSeq_; }
     /** Whether the authoring pass or Re-Prompt step now running may still
      *  land: false once a load has overtaken it (dropLroPassInFlight, a state
      *  restore), because what it publishes is then dropped whole
@@ -943,6 +947,8 @@ private:
     unsigned long long presetLoadSeq_ = 0;
     // The LRO's own (dropLroPassInFlight).
     unsigned long long lroLoadSeq_ = 0;
+    // Moved by lroCacheReplacedByLoad; a pass takes it when asked (#38).
+    unsigned long long lroCacheLoadSeq_ = 0;
     // The running LRO pass's lroLoadEpoch, taken where it starts (the same
     // value its landing checks), for lroPassWillLand.
     LoadEpoch lroPassAskedAtLoad_;

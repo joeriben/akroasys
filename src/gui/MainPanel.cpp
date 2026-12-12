@@ -1234,7 +1234,14 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
                 patchPresetNameField(target, requested);
 
                 if (currentPresetFile == file)
+                {
+                    // The loaded file's new name is the patch's name too (#38),
+                    // not only its link: the status bar and Save's pre-filled
+                    // name went on showing the old one.
                     currentPresetFile = target;
+                    processorRef.setLastPresetName(requested, processorRef.getLastPresetHoldsLro());
+                    statusBar.setPresetName(requested);
+                }
 
                 presetManager.refreshLibrary();
                 presetManager.setCurrentPreset(currentPresetFile, getCurrentPresetDisplayName());
@@ -1264,7 +1271,14 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
                 if (file.deleteFile())
                 {
                     if (currentPresetFile == file)
+                    {
+                        // The name went with the file (#38): it describes a
+                        // file that no longer exists, and Save would offer to
+                        // "replace" nothing under it.
                         currentPresetFile = juce::File();
+                        processorRef.setLastPresetName({}, false);
+                        statusBar.setPresetName({});
+                    }
                     presetManager.refreshLibrary();
                     presetManager.setCurrentPreset(currentPresetFile,
                                                    getCurrentPresetDisplayName());
@@ -2546,6 +2560,7 @@ void MainPanel::applyLoadedPreset(const PresetFormat::LoadResult& result, const 
 
     processorRef.setCsoundCacheCapacity(0);
     promptPanel.disarmLroTakeStep();   // an in-flight authoring pass must not claim this cache
+    promptPanel.lroCacheReplacedByLoad();   // ...nor put its result into it (#38)
     // ...nor land over an LRO sound or cache this preset brings. The engine
     // mode is the one the file restored; both language modes are the LRO, as
     // in the panel switch below.
@@ -2772,6 +2787,11 @@ bool MainPanel::savePresetToFile(const juce::File& file, bool includeInferenceCa
     syncGuiStateForPresetSave();
 
     auto target = file.withFileExtension("t5p");
+    // saveToFile reads the name to write it into the file, so it is set first;
+    // a failed write puts back what named the patch before (#38), or a failed
+    // Save As would leave the name and flag of a file that was never written.
+    const auto previousName = processorRef.getLastPresetName();
+    const bool previousHoldsLro = processorRef.getLastPresetHoldsLro();
     // The file about to be written holds an LRO instrument exactly where
     // exportJsonPreset writes one: in Csound mode.
     processorRef.setLastPresetName(target.getFileNameWithoutExtension(),
@@ -2783,6 +2803,7 @@ bool MainPanel::savePresetToFile(const juce::File& file, bool includeInferenceCa
     if (!PresetFormat::saveToFile(target, processorRef, includeInferenceCache,
                                    snaps.empty() ? nullptr : &snaps))
     {
+        processorRef.setLastPresetName(previousName, previousHoldsLro);
         statusBar.setStatusText("Preset save failed");
         return false;
     }
@@ -4925,6 +4946,7 @@ void MainPanel::loadInitPreset()
     processorRef.setCsoundCacheCapacity(0);
     promptPanel.disarmOfflineTakeStep();
     promptPanel.disarmLroTakeStep();
+    promptPanel.lroCacheReplacedByLoad();
     promptPanel.dropLroPassInFlight();
     processorRef.setLastPrompts({}, {});
     processorRef.setLastPresetName({}, false);
