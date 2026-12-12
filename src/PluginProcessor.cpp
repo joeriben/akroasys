@@ -10533,6 +10533,12 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
     const bool countsAsLoad = takesState && ! inReplayTransportRestore();
     if (countsAsLoad)
         stateRestoreSerial_.fetch_add(1, std::memory_order_acq_rel);
+    // A host restore settles the session's first patch, so no editor opened
+    // later applies Init over it (#29). Not in the Standalone, whose wrapper
+    // restores its own last state here at startup and whose first editor then
+    // loads the session buffer over it, as it always has.
+    if (countsAsLoad && wrapperType != wrapperType_Standalone)
+        initialPatchSettled_.store(true, std::memory_order_release);
     if (takesState)
     {
         auto loadedTree = juce::ValueTree::fromXml(*xml);

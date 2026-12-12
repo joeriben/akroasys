@@ -2012,6 +2012,7 @@ private:
     // events, on the tape's patch.
     std::atomic<bool>     replayTransportActive_ { false };
     std::atomic<juce::uint32> stateRestoreSerial_ { 0 };   // see getStateRestoreSerial()
+    std::atomic<bool> initialPatchSettled_ { false };      // see claimInitialPatch()
     ReplayState           replayState_;
     std::atomic<uint64_t> replayPlayhead_        { 0 };   // audio thread writes, both read (TAPE samples)
     std::atomic<float>    replayRate_            { 1.0f };// speed multiplier, see setReplayRate()
@@ -2192,6 +2193,16 @@ public:
      *  can still land after Stop. Any thread. */
     juce::uint32 getStateRestoreSerial() const noexcept
     { return stateRestoreSerial_.load(std::memory_order_acquire); }
+
+    /** Whether the editor still has to settle this session's first patch — the
+     *  Standalone's session buffer, or Init in a fresh plugin instance (#29).
+     *  True exactly once per processor: the first editor claims it. In a plugin
+     *  a host state restore claims it first, because a host builds the editor
+     *  anew every time its window opens, and deciding per editor applied Init to
+     *  any session without neural audio — LRO-only work, knob edits before the
+     *  first GENERATE, a restored project — on every reopen. Message thread. */
+    bool claimInitialPatch() noexcept
+    { return ! initialPatchSettled_.exchange(true, std::memory_order_acq_rel); }
 
     bool     isReplayActive()        const noexcept { return replayModeActive_.load(std::memory_order_acquire); }
     uint64_t getReplayPlayhead()     const noexcept { return replayPlayhead_.load(std::memory_order_relaxed); }

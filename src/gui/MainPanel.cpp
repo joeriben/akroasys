@@ -4871,6 +4871,13 @@ void MainPanel::resized()
 
 void MainPanel::loadDefaultPreset()
 {
+    // Once per processor, not per editor (#29): a host builds the editor anew
+    // every time its window opens, and the audio check below alone applied Init
+    // on every reopen of a session without neural audio. A host restore claims
+    // this first (setStateInformation), so a restored project keeps its state.
+    if (! processorRef.claimInitialPatch())
+        return;
+
     // Only load if no audio present (fresh launch, not DAW session restore)
     if (processorRef.getGeneratedAudio().getNumSamples() > 0)
         return;
