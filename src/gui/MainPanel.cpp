@@ -2560,7 +2560,6 @@ void MainPanel::applyLoadedPreset(const PresetFormat::LoadResult& result, const 
 
     processorRef.setCsoundCacheCapacity(0);
     promptPanel.disarmLroTakeStep();   // an in-flight authoring pass must not claim this cache
-    promptPanel.lroCacheReplacedByLoad();   // ...nor put its result into it (#38)
     // ...nor land over an LRO sound or cache this preset brings. The engine
     // mode is the one the file restored; both language modes are the LRO, as
     // in the panel switch below.
@@ -4946,7 +4945,6 @@ void MainPanel::loadInitPreset()
     processorRef.setCsoundCacheCapacity(0);
     promptPanel.disarmOfflineTakeStep();
     promptPanel.disarmLroTakeStep();
-    promptPanel.lroCacheReplacedByLoad();
     promptPanel.dropLroPassInFlight();
     processorRef.setLastPrompts({}, {});
     processorRef.setLastPresetName({}, false);

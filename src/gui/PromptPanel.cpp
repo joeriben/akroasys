@@ -2841,22 +2841,17 @@ void PromptPanel::triggerDcoBake()
     // switch on afterwards had nothing to turn on. Now every authoring describes
     // its whole sound and the switch decides when that reaches the patch.
     const juce::var synthParams = processorRef.buildAuthorParamIndex();
-    // Moves when a preset load or Init replaces the LRO cache, an LRO-less
-    // neural preset included, which does not overtake the pass (askedAtLoad) —
-    // see the cache below (#38).
-    const auto askedAtLroCacheLoad = lroCacheLoadSeq_;
-    std::thread([safeThis, pipePtr, text, bakeSeq, synthParams, askedAtLoad, askedAtLroCacheLoad]() mutable
+    std::thread([safeThis, pipePtr, text, bakeSeq, synthParams, askedAtLoad]() mutable
     {
       // Publishing ONE attempt — engine swap, card, Re-Prompt bookkeeping. The
       // first authoring and every correction publish identically (a correction IS
       // the sound now, not a preview), so this is one lambda rather than two
       // copies that could drift apart.
-      auto publish = [safeThis, text, askedAtLoad, askedAtLroCacheLoad]
+      auto publish = [safeThis, text, askedAtLoad]
                      (const PipeInference::CsoundAuthorResult& authored,
                       int attempt, bool moreToCome)
       {
-        juce::MessageManager::callAsync([safeThis, authored, text, attempt, moreToCome, askedAtLoad,
-                                         askedAtLroCacheLoad]()
+        juce::MessageManager::callAsync([safeThis, authored, text, attempt, moreToCome, askedAtLoad]()
         {
             auto* self = safeThis.getComponent();
             if (self == nullptr) return;   // panel gone — nothing to write
@@ -3019,14 +3014,7 @@ void PromptPanel::triggerDcoBake()
                 // land, a hand-played one included.
                 const bool armed = self->lroTakeStepArmed_;
                 self->lroTakeStepArmed_ = false;
-                // Not into a cache a preset load has replaced since this pass
-                // was asked (#38): the LRO cache belongs to the loaded file
-                // (MainPanel::applyLoadedPreset), and the entry, written from
-                // before the load, detached that preset's name once it landed —
-                // the neural landing keeps its render out of a loaded preset's
-                // cache for the same reason.
-                const bool cacheReplacedSince = askedAtLroCacheLoad != self->lroCacheLoadSeq_;
-                if (! cacheReplacedSince && self->processorRef.addCsoundCacheEntry(slot))
+                if (self->processorRef.addCsoundCacheEntry(slot))
                 {
                     cacheTookEntry = true;
                     // A recording is a recording only while EVERY entry in it is
