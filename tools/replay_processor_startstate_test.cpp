@@ -44,19 +44,32 @@ int main()
     // (a real load would replaceState here; the marker + capture are what we test)
     proc.endBulkParamLoad("startup_patch");
 
-    // The file opens lazily on the first enqueued event; endBulkParamLoad enqueued a
-    // preset_loaded marker, so give the 20 ms drain loop time to write the header.
+    // What the processor believes its own state is — the start-state must equal this.
+    juce::MemoryBlock live;
+    proc.getStateInformation(live);
+    const auto liveBase64 = juce::Base64::toBase64(live.getData(), live.getSize());
+
+    // A preset marker alone does NOT open the file (#31): the file, and the
+    // start patch its header stamps, wait for the first entry that latches the
+    // start patch. Give the drain loop time to prove the marker waits.
+    for (int i = 0; i < 6; ++i)
+        juce::Thread::sleep(50);
+    CHECK(! proc.getEventLogCurrentFile().existsAsFile(),
+          "a preset marker alone does not open the file (#31)");
+
+    // The first real event — a parameter change — opens it, header first.
+    auto touchParam = [&proc](const char* pid, float denorm)
+    {
+        if (auto* p = proc.getValueTreeState().getParameter(pid))
+            p->setValueNotifyingHost(p->convertTo0to1(denorm));
+    };
+    touchParam(PID::masterVol, -7.0f);
     for (int i = 0; i < 20 && ! proc.getEventLogCurrentFile().existsAsFile(); ++i)
         juce::Thread::sleep(50);
 
     const auto file = proc.getEventLogCurrentFile();
     std::printf("Event log file: %s\n", file.getFullPathName().toRawUTF8());
-    CHECK(file.existsAsFile(), "processor opened a .t5evt file");
-
-    // What the processor believes its own state is — the start-state must equal this.
-    juce::MemoryBlock live;
-    proc.getStateInformation(live);
-    const auto liveBase64 = juce::Base64::toBase64(live.getData(), live.getSize());
+    CHECK(file.existsAsFile(), "the first parameter change opened a .t5evt file");
 
     EventLogReader reader;
     const bool ok = reader.loadFile(file);
@@ -155,8 +168,53 @@ int main()
               "live log start-state still the user's patch, not a tape's");
     }
 
+    // ── #31: Record on, load, Record off, edit, Record on → the tape starts
+    // from the EDITED patch. Before the fix the load's marker opened the file
+    // and stamped the loaded patch; the second Record-on's capture then changed
+    // only the in-memory header.
+    juce::File file31;
+    {
+        // Log files are named to the second and opened for append, so a second
+        // instance opening its log within the same second as `proc` would write
+        // into proc's file (pre-existing). Keep the two a second apart so this
+        // check reads p31's own header.
+        juce::Thread::sleep(1100);
+        T5ynthProcessor p31;
+        p31.prepareToPlay(48000.0, 512);
+        auto touch = [&p31](const char* pid, float denorm)
+        {
+            if (auto* p = p31.getValueTreeState().getParameter(pid))
+                p->setValueNotifyingHost(p->convertTo0to1(denorm));
+        };
+        p31.setEventLogEnabled(true);
+        p31.beginBulkParamLoad();
+        p31.endBulkParamLoad("loaded_preset");          // marker + capture of the loaded patch
+        for (int i = 0; i < 4; ++i) juce::Thread::sleep(50);
+        p31.setEventLogEnabled(false);
+        touch(PID::masterVol, -11.0f);              // the edit, made with Record off
+        p31.setEventLogEnabled(true);                   // captures the EDITED patch
+        juce::MemoryBlock edited;
+        p31.getStateInformation(edited);
+        const auto editedBase64 = juce::Base64::toBase64(edited.getData(), edited.getSize());
+        touch(PID::masterVol, -3.0f);               // first logged event: opens the file
+        for (int i = 0; i < 20 && ! p31.getEventLogCurrentFile().existsAsFile(); ++i)
+            juce::Thread::sleep(50);
+        juce::Thread::sleep(150);
+        file31 = p31.getEventLogCurrentFile();
+        CHECK(file31.existsAsFile(), "#31: the logged edit opened the file");
+        EventLogReader r31;
+        CHECK(r31.loadFile(file31), "#31: file parsed");
+        CHECK(r31.getHeader().startStateBase64 == editedBase64,
+              "#31: the tape starts from the patch edited while Record was off");
+        int markers = 0;
+        for (const auto& pl : r31.getPresetLoadedEvents())
+            if (pl.presetName == "loaded_preset") ++markers;
+        CHECK(markers == 1, "#31: the waiting preset marker is still written once");
+    }
+
     proc.setEventLogEnabled(userHadRecordingOn);   // restore the user's preference
     file.deleteFile();
+    file31.deleteFile();
 
     std::printf("\n%s (%d failure(s))\n", failures == 0 ? "ALL PASS" : "FAILED", failures);
     return failures == 0 ? 0 : 1;

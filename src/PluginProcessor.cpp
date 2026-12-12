@@ -1260,9 +1260,10 @@ void T5ynthProcessor::captureEventLogStartStateIfPending()
     // patch. Every hook that calls this (enable toggle, preset/state load,
     // prepareToPlay) takes what getStateInformation hands back at that moment,
     // which outside a replay is the live APVTS patch. The last one before the
-    // writer opens the file wins: it stamps the header on its first entry of any
-    // kind, a preset marker included, which does not set the latch; a capture
-    // after that changes only the in-memory header. Message thread, except
+    // writer opens the file wins: it opens the file, and stamps the header, on
+    // the first entry that also sets the latch — a note, a parameter change or
+    // a generation. A preset marker does neither; it waits for that entry
+    // (#31), so a capture after a marker still reaches the file. Message thread, except
     // prepareToPlay, which the Standalone wrapper may run on the audio-device
     // setup thread and which therefore skips this during a replay (see there).
     //

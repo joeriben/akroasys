@@ -28,8 +28,9 @@ void EventLogWriterThread::setSampleRate(double sr)
 
 void EventLogWriterThread::setStartState(const juce::String& base64State)
 {
-    // Message-thread only; called once when recording is enabled. The header
-    // is stamped into the file by openFileIfNeeded() on the first event.
+    // Message thread. The header is stamped into the file by openFileIfNeeded()
+    // on the first entry that latches the start patch; until then the latest
+    // call wins (see drainAndWrite).
     const std::lock_guard<std::mutex> lock(pendingMutex_);
     header_.startStateBase64 = base64State;
 }
@@ -148,7 +149,17 @@ void EventLogWriterThread::drainAndWrite()
     {
         const std::lock_guard<std::mutex> lock(pendingMutex_);
         generations.swap(pendingGenerations_);
-        presetLoads.swap(pendingPresetLoads_);
+        // The file opens, and its header stamps the start patch, only on an
+        // entry that latches that patch on the processor side: a note, a
+        // parameter change or a generation (eventLogRealEventLogged_). A preset
+        // marker does not latch it (#31): opened by a marker, the file kept the
+        // loaded preset while a later capture — Record off, edit, Record on —
+        // changed only the in-memory header, and the tape started from the
+        // wrong patch. So markers wait here until the file is open or a
+        // latching entry opens it; they are written then, behind the header.
+        // out_ is this thread's own; reading it under the lock costs nothing.
+        if (out_ != nullptr || ! notes.empty() || ! params.empty() || ! generations.empty())
+            presetLoads.swap(pendingPresetLoads_);
     }
     if (notes.empty() && params.empty() && generations.empty() && presetLoads.empty())
         return;
