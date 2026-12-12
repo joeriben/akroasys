@@ -4496,6 +4496,8 @@ void PromptPanel::triggerGeneration()
                 self->generateButton.setEnabled(true);
                 if (self->renderOutlivedLoad(askedAtLoad))
                     return;
+                if (self->renderOutlivedLoopRun(askedInLoopRun))
+                    return;
                 if (result.success)
                 {
                     // On the note the prompts name (GeneratedPitch); the cache
@@ -4677,6 +4679,8 @@ void PromptPanel::triggerDriftRegeneration(float effectiveAlpha,
                 self->generating = false;
                 self->generateButton.setEnabled(true);
                 if (self->renderOutlivedLoad(askedAtLoad))
+                    return;
+                if (self->renderOutlivedLoopRun(askedInLoopRun))
                     return;
                 if (result.success)
                 {
@@ -5050,6 +5054,23 @@ bool PromptPanel::renderOutlivedLoad(LoadEpoch askedAtLoad)
     takeStepArmed_ = false;
     if (onStatusChanged)
         onStatusChanged("render dropped: a new sound was loaded while it ran", false);
+    return true;
+}
+
+bool PromptPanel::renderOutlivedLoopRun(unsigned int askedInLoopRun)
+{
+    if (askedInLoopRun == loopRestoreSeq_)
+        return false;
+    // Asked in a Re-Prompt run that has ended since (#39): the stance went Off,
+    // or Play forced it Off, and the editors hold the restored originals again.
+    // Landed, this render of the run's rewrite stayed audible under the user's
+    // prompts until the clean render of the originals the restore owes replaced
+    // it — and that one waits in Advanced, with a full cache, with the backend
+    // down. Nothing of it is kept, as for a render a load overtook: not the
+    // audio, not the cache entry, not the event log, not the loop step.
+    takeStepArmed_ = false;
+    if (onStatusChanged)
+        onStatusChanged("render dropped: its Re-Prompt run ended while it ran", false);
     return true;
 }
 

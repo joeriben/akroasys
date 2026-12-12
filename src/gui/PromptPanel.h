@@ -507,6 +507,9 @@ private:
      *  was asked for (neuralLoadEpoch moved). The render is then dropped whole,
      *  and this says so on the status line. */
     bool renderOutlivedLoad(LoadEpoch askedAtLoad);
+    /** True, and the render dropped with a status, when it was asked in a
+     *  Re-Prompt run a stance-Off restore has ended since (#39). */
+    bool renderOutlivedLoopRun(unsigned int askedInLoopRun);
 
     /** The same for the LRO: an authoring pass or a Re-Prompt step that a
      *  load overtook (lroLoadEpoch moved). `line` says what was dropped; it
@@ -1016,9 +1019,10 @@ private:
     bool loopOriginalsValid_ = false;
     int  prevStanceForRestore_ = 0;               // RepromptStance::Off — last seen stance index
     // Counts those restores. A render takes it when asked for, and one asked
-    // before a restore steps no loop when it lands (runSemanticLoopStep): the
-    // run it was asked in has ended, and the clean re-render of the originals
-    // the restore owes starts the next one. Moves on a stance Off→on flicker
+    // before a restore does not land at all (renderOutlivedLoopRun, #39), so it
+    // neither sounds under the restored originals nor steps the loop: the run
+    // it was asked in has ended, and the clean re-render of the originals the
+    // restore owes starts the next one. Moves on a stance Off→on flicker
     // during a render, and on a session log's Play, whose start patch sets the
     // stance Off while Stop sets it back.
     unsigned int loopRestoreSeq_ = 0;
