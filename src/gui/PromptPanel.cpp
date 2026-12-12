@@ -3359,6 +3359,15 @@ juce::String PromptPanel::bodyFromOrchestra(const juce::String& orchestra)
 // "was bewusst NICHT kopiert wird").
 void PromptPanel::triggerDcoReprompt()
 {
+    // Its own replay gate (#35), not borrowed from a caller: a step listens to
+    // the sounding orchestra, which under a tape is the tape's, and hands its
+    // rewrite to a bake. Same refusal as triggerDcoBake's.
+    if (processorRef.isReplayActive())
+    {
+        if (onStatusChanged) onStatusChanged(juce::String::fromUTF8(
+            "replay running \xe2\x80\x94 stop it to re-prompt"), false);
+        return;
+    }
     // Before anything this request is built from is read: a load landing
     // in between then moves the epoch, and the result is dropped.
     const auto askedAtLoad = lroLoadEpoch();
@@ -4026,6 +4035,18 @@ bool PromptPanel::playNextCachedCsound()
 
 bool PromptPanel::playCachedCsoundAt(int index)
 {
+    // Every LRO cache install comes through here — GENERATE on a full cache, XL
+    // CC 37, the aftertouch Cache path — and none had the replay gate
+    // triggerDcoBake has (#35). Installed under a tape, the entry changed the
+    // instrument Stop gives back and left its trace on the card. The main
+    // status line, not the card: a refusal must not leave trace text behind.
+    if (processorRef.isReplayActive())
+    {
+        if (onStatusChanged) onStatusChanged(juce::String::fromUTF8(
+            "replay running \xe2\x80\x94 stop it to play the cache"), false);
+        return false;
+    }
+
     // Clamped HERE, with the same limit the processor half applies, so both
     // halves install the same slot. Left to the processor alone, an index past
     // the end would play a clamped entry while the bounds check below skipped
@@ -4099,6 +4120,16 @@ bool PromptPanel::playCachedCsoundAt(int index)
 
 bool PromptPanel::playCachedInferenceAt(int index)
 {
+    // The neural side of the same gap (#35): the aftertouch Cache path installs
+    // a cached render over the sound the tape owns, which the tape's own
+    // generation guard exists to prevent.
+    if (processorRef.isReplayActive())
+    {
+        if (onStatusChanged) onStatusChanged(juce::String::fromUTF8(
+            "replay running \xe2\x80\x94 stop it to play the cache"), false);
+        return false;
+    }
+
     if (!processorRef.playInferenceCacheEntry(index))
         return false;
 

@@ -152,6 +152,7 @@ void StatusBar::mouseDown(const juce::MouseEvent& e)
     // Right-click the preset name display to manage the loaded preset
     // (rename/delete/reveal) without going through the library browser.
     if (e.mods.isPopupMenu()
+        && ! replayActive_                 // #35: no Rename/Delete under a running tape
         && presetName.isNotEmpty()
         && presetNameBounds.contains(e.getPosition())
         && onPresetNameContextMenu)
@@ -271,7 +272,7 @@ void StatusBar::setPresetName(const juce::String& name)
 
 void StatusBar::setReplayActive(bool active)
 {
-    for (auto* btn : { &newBtn, &saveBtn, &loadBtn })
+    for (auto* btn : { &newBtn, &saveBtn, &loadBtn, &exportBtn })
         btn->setEnabled(! active);
     replayActive_ = active;
     refreshSessionIndicator();

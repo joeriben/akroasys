@@ -930,6 +930,14 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
     presetManager.onCloseRequested = [this] { hidePresetManager(); };
     presetManager.onLoadRequested = [this](const juce::File& file)
     {
+        // The library can be open across Play (it sits above the replay overlay),
+        // so its own Load needs the gate the status bar's Library button has (#35).
+        if (processorRef.isReplayActive())
+        {
+            presetManager.setStatusText(juce::String::fromUTF8(
+                "replay running \xe2\x80\x94 stop it to load a preset"), true);
+            return;
+        }
         if (loadPresetFromFile(file))
             hidePresetManager();
         else
@@ -961,6 +969,13 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
                                            const juce::String& bank,
                                            bool includeInferenceCache)
     {
+        // Same as Load above: the live patch is the tape's while one plays (#35).
+        if (processorRef.isReplayActive())
+        {
+            presetManager.setStatusText(juce::String::fromUTF8(
+                "replay running \xe2\x80\x94 stop it to save a preset"), true);
+            return;
+        }
         const auto userDir = PresetFormat::getUserPresetsDirectory();
         auto bankDir = userDir;
         if (bank.isNotEmpty())
@@ -3918,6 +3933,19 @@ void MainPanel::activateSnapshot(int slot)
     if (slot <= 0)
     {
         activeSnapshotIndex = 0;
+        syncSnapshotUi();
+        return;
+    }
+
+    // A recall is a load, and a running tape owns the patch (#35). The on-screen
+    // buttons sit under the replay overlay; the XL snapshot buttons
+    // (onSnapshotRequested) reach here directly. Recalled during the tape, it
+    // changed state Stop then only partly puts back, dropped a render asked
+    // before Play, and left its trace on the LRO card.
+    if (processorRef.isReplayActive())
+    {
+        statusBar.setStatusText(juce::String::fromUTF8(
+            "replay running \xe2\x80\x94 stop it to recall a snapshot"));
         syncSnapshotUi();
         return;
     }

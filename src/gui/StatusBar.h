@@ -40,12 +40,14 @@ public:
      *  dot on the Session button shows the log actually recording, so it is off
      *  while a replay runs (setReplayActive): the processor records no replay. */
     void setSessionRecording(bool recording);
-    /** While a session-log replay runs, Init, Save and Library are off. The
-     *  live patch is then the TAPE's: Save would store it as the user's preset,
-     *  and Init or a load would change state under the tape that Stop puts back
-     *  only in part. Same rule as the Play item above and the shortcuts
-     *  MainPanel::keyPressed swallows while the overlay is up. Called by
-     *  MainPanel with the overlay (beginReplayUi / endReplayUi). */
+    /** While a session-log replay runs, Init, Save, Library and Export are off,
+     *  and so is the preset name's right-click menu (#35). The live patch is then
+     *  the TAPE's: Save would store it as the user's preset, Export would write
+     *  the tape's sound, and Init, a load or the name menu's Rename/Delete would
+     *  change state under the tape that Stop puts back only in part. Same rule as
+     *  the Play item above and the shortcuts MainPanel::keyPressed swallows while
+     *  the overlay is up. Called by MainPanel with the overlay (beginReplayUi /
+     *  endReplayUi). */
     void setReplayActive(bool active);
     std::function<void()> onSettings;
     std::function<void()> onManual;
