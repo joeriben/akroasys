@@ -3670,6 +3670,12 @@ void MainPanel::restoreLcoSnapshot(const LcoSnapshot& snapshot)
     if (snapshot.orchestra.isEmpty())
         return;
 
+    // A slot holds no author settings request, so the previous authoring's goes
+    // (#36): what it borrowed is handed back to THIS patch first, then the slot's
+    // parameters land over it, as a state restore does. Left standing, the KNOBS
+    // switch would put the previous instrument's settings on the recalled one.
+    processorRef.forgetAuthorSettings();
+
     auto& apvts = processorRef.getValueTreeState();
     if (snapshot.parameters.isValid())
     {

@@ -1525,8 +1525,12 @@ bool T5ynthProcessor::startReplay(const EventLogReader& reader)
         preReplayLro_.reset();
     else
         preReplayLro_ = PreReplayLro { getCsoundOrchestraText(), csoundPrompt_, csoundReading_,
-                                       csoundParamsText_, csoundControls_, authorSettings_,
-                                       authorSettingsGeneration_ };
+                                       csoundParamsText_, csoundControls_ };
+    // ...and what no patch carries in any mode (#36, see PreReplayKept).
+    preReplayKept_ = PreReplayKept { authorSettings_, authorSettingsGeneration_,
+                                     authorSetParams_, authorAppliedLines_,
+                                     lcoEngineMode_, dcoPrevEngineMode_,
+                                     midiClockEnabled_.load(std::memory_order_acquire) };
     preReplaySeqRunning_     = parameters.getRawParameterValue(PID::seqRunning)->load();
     preReplayRepromptStance_ = parameters.getRawParameterValue(PID::repromptStance)->load();
     preReplayDcoStance_      = parameters.getRawParameterValue(PID::dcoRepromptStance)->load();
@@ -1642,6 +1646,14 @@ void T5ynthProcessor::stopReplay()
     // the message thread and a host load ending the tape on another (#34).
     const std::lock_guard<std::recursive_mutex> transportLock(replayTransportMutex_);
 
+    // Whether this Stop asks for an orchestra — the patch's own (Csound mode) or
+    // the LRO given back beside it — is read off the request generation (#36).
+    uint64_t requestGenerationBefore = 0;
+    {
+        std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
+        requestGenerationBefore = csoundSwapRequestGeneration_;
+    }
+
     replayTimer_.stopTimer();
 
     // Clear the flag first so the audio thread stops injecting on the next block;
@@ -1687,24 +1699,61 @@ void T5ynthProcessor::stopReplay()
     // set them, and this puts the user's back. Knob NAMES only, as
     // setStateInformation does: the twelve values are parameters and came back
     // with the patch. The orchestra is requested only where the tape changed
-    // it, so a tape that left it alone does not cost a recompile. The settings
-    // request last, once the restore has forgotten the tape's: in the neural
-    // mode the patch put back it is stored, not taken, exactly as it stood
-    // before Play, and switching back to the LRO takes it. It is the same
-    // request, so it gets its own generation back: the LRO card adopted that
-    // one and would otherwise call it "a different patch".
+    // it, so a tape that left it alone does not cost a recompile — and, while
+    // Csound is not sounding, without the crossfade (#36): the engine it
+    // replaces holds the tape's instrument, which the switch back to the LRO
+    // would otherwise crossfade from under a held note.
     if (preReplayLro_)
     {
         const PreReplayLro lro = std::move(*preReplayLro_);
         preReplayLro_.reset();
         if (getCsoundOrchestraText() != lro.orchestra)
-            requestCsoundOrchestra(lro.orchestra);
+            requestCsoundOrchestra(lro.orchestra,
+                /*adoptWithoutFade=*/ static_cast<int>(paramCache.engineMode->load())
+                                          != static_cast<int>(EngineMode::Csound));
         setCsoundPrompt(lro.prompt);
         setCsoundReading(lro.reading);
         setCsoundParamsText(lro.paramsText);
         setCsoundControls(lro.controls, /*applyValues=*/false);
-        setAuthorSettings(lro.authorSettings);
-        authorSettingsGeneration_ = lro.authorSettingsGeneration;
+    }
+
+    // What no patch carries (#36, see PreReplayKept), once the restore has reset
+    // or forgotten it: the two remembered engine modes, the MIDI clock, and the
+    // author's settings request exactly as it stood — its generation (the LRO
+    // card adopted that one and would otherwise call it "a different patch")
+    // and the record of what it borrowed, so those knobs can still be handed
+    // back. Then reconciled, as the KNOBS switch and the engine say now: in
+    // Csound mode with the switch on the request is taken again (what it
+    // borrowed goes back first, so nothing is borrowed twice); anywhere else the
+    // borrowed knobs go back — including the ones a host flip to a neural mode
+    // just before Play left on the patch with the give-back still pending.
+    if (preReplayKept_)
+    {
+        PreReplayKept kept = std::move(*preReplayKept_);
+        preReplayKept_.reset();
+        lcoEngineMode_     = kept.lcoEngineMode;
+        dcoPrevEngineMode_ = kept.dcoPrevEngineMode;
+        setMidiClockEnabled(kept.midiClockEnabled);
+        authorSettings_           = std::move(kept.authorSettings);
+        authorSettingsGeneration_ = kept.authorSettingsGeneration;
+        authorSetParams_          = std::move(kept.authorSetParams);
+        authorAppliedLines_       = std::move(kept.authorAppliedLines);
+        ++authorSettingsRevision_;
+        reconcileAuthorSettings();
+    }
+
+    // An orchestra this Stop asked for — the patch's own or the given-back LRO —
+    // compiles where nobody may be watching (#36): the compile watch opens when
+    // Csound plays (takeLroGiveBackWatch), and a failed compile of it is asked
+    // again once (lroGiveBackRetryOwed_) instead of leaving the tape's
+    // instrument in the engine.
+    {
+        std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
+        if (csoundSwapRequestGeneration_ != requestGenerationBefore)
+        {
+            lroGiveBackGeneration_ = csoundSwapRequestGeneration_;
+            lroGiveBackWatchOwed_.store(true, std::memory_order_release);
+        }
     }
 
     // Everything is given back: the live log may record again (#33). Lowered
@@ -2940,6 +2989,7 @@ void T5ynthProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         csoundDroppedUnconsumedSwap = csoundSwapPending_.load(std::memory_order_acquire)
                                     || csoundSwapFading_.load(std::memory_order_acquire);
         csoundSwapPending_.store(false, std::memory_order_release);
+        csoundSwapNoFade_.store(false, std::memory_order_release);
         csoundSwapFading_.store(false, std::memory_order_release);
         csoundFadePos_ = 0;
         csoundFadeLen_ = 1;
@@ -3097,7 +3147,7 @@ void T5ynthProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     }
 }
 
-bool T5ynthProcessor::requestCsoundOrchestra(const juce::String& orchestraText)
+bool T5ynthProcessor::requestCsoundOrchestra(const juce::String& orchestraText, bool adoptWithoutFade)
 {
     // Tail migration (2026-07-25, kvel removal): presets, DAW sessions and SNAP
     // slots saved before that date carry the old host output line — with the
@@ -3157,6 +3207,7 @@ bool T5ynthProcessor::requestCsoundOrchestra(const juce::String& orchestraText)
         // pending slot; the compile then finds itself superseded (latest wins).
         std::lock_guard<std::mutex> lock(csoundRequestMutex_);
         csoundPendingOrchestraText_ = migratedText;
+        csoundPendingNoFade_ = adoptWithoutFade;   // latest wins, like the text
         std::memcpy(csoundPendingEpochs_, epochs, sizeof(csoundPendingEpochs_));
         std::memcpy(csoundPendingFreqs_, freqs, sizeof(csoundPendingFreqs_));
         ++csoundSwapRequestGeneration_;
@@ -3171,6 +3222,13 @@ bool T5ynthProcessor::requestCsoundOrchestra(const juce::String& orchestraText)
 
     triggerAsyncUpdate();
     return true;
+}
+
+bool T5ynthProcessor::takeLroGiveBackWatch()
+{
+    if (static_cast<int>(paramCache.engineMode->load()) != static_cast<int>(EngineMode::Csound))
+        return false;   // waits for the switch back to the LRO
+    return lroGiveBackWatchOwed_.exchange(false, std::memory_order_acq_rel);
 }
 
 bool T5ynthProcessor::csoundSwapQueued() const
@@ -5703,7 +5761,12 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (csoundActive && csoundSwapPending_.exchange(false, std::memory_order_acq_rel))
         {
             csoundFadePos_ = 0;
-            csoundFadeLen_ = juce::jmax(1, juce::roundToInt(bp.driftCrossfade * 0.001f * (float) getSampleRate()));
+            // A swap asked with adoptWithoutFade (#36) — Stop's give-back while
+            // another engine played — is taken over a single sample: the
+            // outgoing engine holds the tape's instrument, which must not sound.
+            const bool noFade = csoundSwapNoFade_.exchange(false, std::memory_order_acq_rel);
+            csoundFadeLen_ = noFade ? 1
+                : juce::jmax(1, juce::roundToInt(bp.driftCrossfade * 0.001f * (float) getSampleRate()));
             csoundSwapFading_.store(true, std::memory_order_release);
         }
 
@@ -13623,6 +13686,15 @@ void T5ynthProcessor::handleAsyncUpdate()
     // session that never calls requestCsoundOrchestra() never moves
     // csoundActiveIdx_ off 0, so this is exactly Phase 1's single-engine
     // bootstrap, just indexed.
+    // Stop's given-back orchestra failed to compile (#36): ask for it once more,
+    // when Csound is the engine — the engine still holds the tape's instrument,
+    // and a neural mode waits here for the switch back (which comes through
+    // this async update). The retry is a plain request, so a second failure
+    // stops here and shows in the compile watch.
+    if (static_cast<int>(paramCache.engineMode->load()) == static_cast<int>(EngineMode::Csound)
+        && lroGiveBackRetryOwed_.exchange(false, std::memory_order_acq_rel))
+        requestCsoundOrchestra(getCsoundOrchestraText());
+
     // #37: try_lock, never a blocking lock, here and in the two blocks below. A
     // holder is a compile thread (it re-triggers this async update when it is
     // done) or prepareToPlay (it re-triggers once it releases, through
@@ -13805,6 +13877,7 @@ void T5ynthProcessor::handleAsyncUpdate()
                 const bool activeReadyBefore = csoundEngines_[currentActiveIdx].isReady();
                 const int targetIdx = activeReadyBefore ? inactiveIdx : currentActiveIdx;
                 const juce::String textCopy = csoundPendingOrchestraText_;
+                const bool noFadeCopy = csoundPendingNoFade_;
                 std::array<float, CsoundEngine::kMaxVoices> epochsCopy, freqsCopy;
                 std::memcpy(epochsCopy.data(), csoundPendingEpochs_, sizeof(csoundPendingEpochs_));
                 std::memcpy(freqsCopy.data(), csoundPendingFreqs_, sizeof(csoundPendingFreqs_));
@@ -13813,7 +13886,8 @@ void T5ynthProcessor::handleAsyncUpdate()
                 const int lroOs = lroOsFactor_.load(std::memory_order_relaxed);
                 csoundCompileInFlight_.store(true, std::memory_order_release);
                 csoundCompileThread_ = std::thread([this, sr, blockSize, targetIdx, activeReadyBefore,
-                                                     textCopy, epochsCopy, freqsCopy, myGeneration, lroOs]
+                                                     textCopy, epochsCopy, freqsCopy, myGeneration, lroOs,
+                                                     noFadeCopy]
                 {
                     bool ok = false;
                     {
@@ -13837,13 +13911,23 @@ void T5ynthProcessor::handleAsyncUpdate()
                     // handleAsyncUpdate (triggered below) pick up the newer
                     // text instead. Never publish a stale swap target.
                     bool stillCurrent = false;
+                    bool giveBackFailed = false;
                     {
                         std::lock_guard<std::mutex> lock(csoundRequestMutex_);
                         stillCurrent = (myGeneration == csoundSwapRequestGeneration_);
                         if (stillCurrent)
                             csoundCompileErrorText_ = ok ? juce::String()
                                 : juce::String("Csound orchestra compile failed (see console log)");
+                        // Stop's give-back (#36): settled either way, and asked
+                        // again once if it failed.
+                        if (stillCurrent && myGeneration == lroGiveBackGeneration_)
+                        {
+                            lroGiveBackGeneration_ = 0;
+                            giveBackFailed = ! ok;
+                        }
                     }
+                    if (giveBackFailed)
+                        lroGiveBackRetryOwed_.store(true, std::memory_order_release);
 
                     // Only the genuine fade case (an already-ready engine gets
                     // replaced) arms the crossfade machinery. The instant-adopt
@@ -13853,7 +13937,10 @@ void T5ynthProcessor::handleAsyncUpdate()
                     // playing, which is a no-op at best and a self-referential
                     // fade at worst.
                     if (ok && stillCurrent && activeReadyBefore)
+                    {
+                        csoundSwapNoFade_.store(noFadeCopy, std::memory_order_release);
                         csoundSwapPending_.store(true, std::memory_order_release);
+                    }
 
                     csoundCompileInFlight_.store(false, std::memory_order_release);
                     triggerAsyncUpdate();   // re-check: a newer request may be queued

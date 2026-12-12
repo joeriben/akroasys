@@ -1006,6 +1006,12 @@ void PromptPanel::timerCallback()
     pollDriftRegen();
     pollLcoRepromptCadence();
 
+    // An orchestra a replay's Stop gave back compiled while nobody watched, in a
+    // neural mode until now (#36): open the window once Csound plays, so a
+    // failed give-back reports itself like any other compile.
+    if (! csoundCompileWatching_ && processorRef.takeLroGiveBackWatch())
+        beginCsoundCompileWatch();
+
     // Phase 5 Csound compile-window poll (SPEC_phase4_5_csound_llm_preset.md):
     // a cheap no-op unless triggerDcoBake() opened a window.
     pollCsoundCompile();

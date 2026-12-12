@@ -214,6 +214,34 @@ int main()
         CHECK(std::abs(volNow() - (-20.0f)) < 0.05f, "#34: a late Stop does not restore over the host's load");
     }
 
+    // ── #36: Stop gives back what no patch carries ──────────────────────────
+    {
+        // The tape: a start patch with the MIDI clock ON, in a neural mode.
+        proc.setMidiClockEnabled(true);
+        juce::MemoryBlock tapeState;
+        proc.getStateInformation(tapeState);
+        proc.setMidiClockEnabled(false);              // the user's: clock off
+
+        // The user's language-mode memory: was in the LRO, toggled to a neural
+        // engine (restoreNeuralEngineMode remembers Csound for the way back).
+        proc.forceCsoundEngineMode();
+        proc.restoreNeuralEngineMode();
+
+        auto lineOf = [](juce::DynamicObject::Ptr o)
+        { return juce::JSON::toString(juce::var(o.get()), true) + "\n"; };
+        EventLogHeader th; th.sampleRate = 48000.0;
+        th.startStateBase64 = juce::Base64::toBase64(tapeState.getData(), tapeState.getSize());
+        EventLogReader tape;
+        CHECK(tape.loadFromString(lineOf(eventLogHeaderToDynamicObject(th))), "#36: tape parsed");
+        CHECK(proc.startReplay(tape), "#36: tape plays");
+        CHECK(proc.isMidiClockEnabled(), "#36: the tape's start patch turned the MIDI clock on");
+        proc.stopReplay();
+        CHECK(! proc.isMidiClockEnabled(), "#36: Stop turns the MIDI clock back off");
+        CHECK(proc.restoreLanguageEngineMode(),
+              "#36: the language mode the user left is remembered across the tape");
+        proc.restoreNeuralEngineMode();               // back to neural for what follows
+    }
+
     // ── #31: Record on, load, Record off, edit, Record on → the tape starts
     // from the EDITED patch. Before the fix the load's marker opened the file
     // and stamped the loaded patch; the second Record-on's capture then changed

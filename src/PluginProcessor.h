@@ -1361,10 +1361,21 @@ private:
     uint64_t csoundSwapRequestGeneration_ = 0;
     uint64_t csoundSwapStartedGeneration_ = 0;
     juce::String csoundCompileErrorText_;   // last failure (empty = none)
+    bool csoundPendingNoFade_ = false;      // requestCsoundOrchestra's adoptWithoutFade
+    // The request generation Stop gave back (#36), 0 when none is outstanding.
+    // Its compile failing raises lroGiveBackRetryOwed_ once: a given-back
+    // orchestra that fails to compile is requested again when Csound plays,
+    // instead of leaving the tape's instrument in the engine.
+    uint64_t lroGiveBackGeneration_ = 0;
 
     // Published by the compile thread on success (release); consumed by
     // processBlock at the startBlock site (acquire) to arm the fade (S5).
     std::atomic<bool> csoundSwapPending_ { false };
+    // Published with csoundSwapPending_ by the compile thread: the pending swap
+    // was asked with adoptWithoutFade. processBlock consumes both at once.
+    std::atomic<bool> csoundSwapNoFade_ { false };
+    std::atomic<bool> lroGiveBackRetryOwed_ { false };   // see lroGiveBackGeneration_
+    std::atomic<bool> lroGiveBackWatchOwed_ { false };   // see takeLroGiveBackWatch
     // Set/cleared by the audio thread ONLY (processBlock); read by the message
     // thread for status display (csoundSwapFading()) and by handleAsyncUpdate
     // to defer starting the next queued compile until the current fade ends
@@ -2041,21 +2052,38 @@ private:
     // The user's LRO instrument, where preReplayPatch_ cannot carry it: taken in
     // a neural mode, the patch has no csound* attributes, and a tape recorded in
     // Csound mode then replaces orchestra, prompt, reading, params text and knob
-    // names with its own, which restoring the patch leaves standing (#21). With
-    // them goes the author's settings request (authorSettings_), which every
-    // state restore forgets and which, in a neural mode, is only waiting to be
-    // taken when the player switches back to the LRO — the same six parts
-    // playCsoundCacheEntry installs as one instrument. Held only in that case,
-    // and put back on stopReplay() after the patch. Message thread only; empty
-    // when no replay is running.
+    // names with its own, which restoring the patch leaves standing (#21). Held
+    // only in that case, and put back on stopReplay() after the patch. Message
+    // thread only; empty when no replay is running. (The author's settings
+    // request, which went with it, is in preReplayKept_ below now, for every
+    // mode.)
     struct PreReplayLro
     {
         juce::String orchestra, prompt, reading, paramsText;
         LroControls  controls;
-        juce::var    authorSettings;
-        int          authorSettingsGeneration = 0;
     };
     std::optional<PreReplayLro> preReplayLro_;
+
+    // What no patch carries in ANY mode and every state restore resets, so Stop
+    // put back a patch without it (#36): the author's settings request with its
+    // generation, the record of the knobs it borrowed (so they can still be
+    // handed back) and the lines the KNOBS station reads; the language mode a
+    // panel toggle left and the neural mode a forced Csound stashed
+    // (setStateInformation resets both); and the MIDI clock, which
+    // setStateInformation only ever turns on. Taken at Play, put back at the
+    // end of stopReplay, then reconciled. Message thread; empty when no replay
+    // is running.
+    struct PreReplayKept
+    {
+        juce::var                   authorSettings;
+        int                         authorSettingsGeneration = 0;
+        std::vector<AuthorSetParam> authorSetParams;
+        juce::StringArray           authorAppliedLines;
+        int                         lcoEngineMode = -1;
+        int                         dcoPrevEngineMode = -1;
+        bool                        midiClockEnabled = false;
+    };
+    std::optional<PreReplayKept> preReplayKept_;
 
     // Whether getStateInformation writes the LRO instrument (the csound*
     // attributes) right now: only in Csound mode, the rule exportJsonPreset
@@ -2575,7 +2603,18 @@ public:
     // previous one (latest-wins, S4) — poll the status accessors below for the
     // outcome. Returns false only if the snapshot/queueing itself couldn't be
     // taken (should not happen in practice).
-    bool requestCsoundOrchestra(const juce::String& orchestraText);
+    /** adoptWithoutFade (#36): when this request's compile replaces a ready
+     *  engine, the swap is taken over one sample instead of the Regen-XFade
+     *  crossfade. Only for a request made while Csound is NOT sounding — Stop
+     *  giving back the user's orchestra in a neural mode — where the outgoing
+     *  engine holds a sound nobody should hear again: crossfading from it on
+     *  the switch back played the tape's instrument under a held note. */
+    bool requestCsoundOrchestra(const juce::String& orchestraText, bool adoptWithoutFade = false);
+    /** Message thread: true once, when Stop has given back an orchestra whose
+     *  compile nobody watched and Csound is now the engine — PromptPanel then
+     *  opens its compile watch, so a given-back orchestra that fails says so
+     *  (#36). False while another engine plays: the watch waits for the switch. */
+    bool takeLroGiveBackWatch();
     /** Message thread: last compile failure text (empty = none, or the last
      *  request succeeded). */
     juce::String csoundCompileError() const;
