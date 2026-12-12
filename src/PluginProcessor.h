@@ -1962,17 +1962,24 @@ private:
         const auto t = replayRestoreThread_.load(std::memory_order_acquire);
         return t != nullptr && t == juce::Thread::getCurrentThreadId();
     }
-    // Serialises the replay transport against host state calls (#34): held for
-    // the whole of startReplay and stopReplay, by a host setStateInformation
-    // while it ends a running tape, and by getStateInformation while it reads
-    // preReplayPatch_. Recursive because startReplay stops a running tape
-    // first, and the transport's own restore runs getStateInformation-reading
-    // paths on the same thread. Never taken on the audio thread.
-    mutable std::recursive_mutex replayTransportMutex_;
-    // A host state load ended a running tape (#34); handleAsyncUpdate tells the
-    // editor (onReplayEndedByHostLoad), since the load may arrive off the
-    // message thread.
-    std::atomic<bool> replayEndedByHostLoad_ { false };
+    // Guards preReplayPatch_ together with the raising and lowering of
+    // replayTransportActive_ (#34), so getStateInformation, which a host may
+    // call on any thread, reads either the stash or a live patch that no
+    // transport restore is writing. Held only for those reads and writes and for
+    // getStateInformation's own writeState — never across a restore, and never
+    // while waiting for another lock a restore takes (the callback lock: an AU
+    // host holds it around prepareToPlay, which reaches getStateInformation).
+    mutable std::mutex preReplayPatchMutex_;
+    // A host state load superseded a running tape (#34): the tape stopped acting
+    // at once (replayModeActive_ off), and the next stopReplay gives nothing
+    // back over the host's state. Raised by setStateInformation on whatever
+    // thread the host uses, consumed by stopReplay on the message thread.
+    std::atomic<bool> replayGiveBackSuperseded_ { false };
+    // replayEpoch_ + 1 of the tape a host load superseded, 0 for none: the
+    // async update finishes THAT tape's stop and tells the editor, and does
+    // nothing to a tape started since.
+    std::atomic<juce::uint32> replayEndedByHostLoadTag_ { 0 };
+    void supersedeReplayForHostLoad();
     // Snapshots the replay start state (getStateInformation: live APVTS, or the
     // user's patch beneath a running replay), gated by eventLogRealEventLogged_.
     // Message thread, except the prepareToPlay fallback. Idempotent; safe to call
@@ -2038,10 +2045,11 @@ private:
 
     // The user's patch, snapshotted before the tape's start-state overwrites it and
     // put back on stopReplay() — Play must not destroy unsaved work. Under
-    // replayTransportMutex_ (#34): getStateInformation reads it from whatever
+    // preReplayPatchMutex_ (#34): getStateInformation reads it from whatever
     // thread the host calls on. Kept until stopReplay has finished giving it
     // back, so a host save inside Stop's restore still gets the user's patch
-    // rather than a half-restored one. Empty when no replay is running.
+    // rather than a half-restored one. Empty when no replay is running, and
+    // emptied by a host load that supersedes the tape.
     //
     // Params only. getStateInformation carries neither the generated audio buffer nor
     // the last seed/embeddings, so after a Stop the SOUND is still the tape's last
@@ -2247,8 +2255,9 @@ public:
      *  Set by the editor to reset its transport button; null when no editor is open. */
     std::function<void()> onReplayFinished;
     /** Called on the message thread after a host state load ended a running tape
-     *  (#34): the tape was stopped and the user's patch given back first, then
-     *  the host's state taken. Set by the editor; null when no editor is open. */
+     *  (#34): the host's state was taken and stands; nothing of the patch beneath
+     *  the tape was put back over it. Set by the editor; null when no editor is
+     *  open. */
     std::function<void()> onReplayEndedByHostLoad;
 
     // Audio idle state (audio thread writes, GUI reads for timer gating)
