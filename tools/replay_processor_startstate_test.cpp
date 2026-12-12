@@ -164,6 +164,19 @@ int main()
             if (pl.presetName == "replay_start" || pl.presetName == "replay_end")
                 ++replayMarkers;
         CHECK(replayMarkers == 0, "no replay_start/replay_end markers leaked into the live log");
+        // #33: the live log stays closed for the whole transport. The only
+        // parameter change in it is the one this test made before the replays:
+        // not the transport values Play's restore resets, not the ones Stop
+        // writes back, not anything the tapes moved.
+        int paramEvents = 0;
+        for (const auto& pe : live.getParamEvents())
+        {
+            ++paramEvents;
+            if (pe.paramId != PID::masterVol)
+                std::printf("        stray live-log param: %s\n", pe.paramId.toRawUTF8());
+        }
+        CHECK(paramEvents == 1, "#33: no replay restore wrote into the live log");
+        CHECK(live.getNoteEvents().empty(), "#33: no replayed note reached the live log");
         CHECK(live.getHeader().startStateBase64 == liveBase64,
               "live log start-state still the user's patch, not a tape's");
     }

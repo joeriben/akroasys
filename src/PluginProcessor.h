@@ -1933,11 +1933,12 @@ private:
     // True only across the setStateInformation calls inside startReplay()/stopReplay().
     // Those restores are internal transport machinery, not user/host state changes:
     // the log must not stamp the tape's patch as the live session's start-state, nor
-    // emit a replay_start/replay_end preset marker into it; and the editor's load
-    // check does not count them (getStateRestoreSerial), since it reads the replay
-    // epoch instead. replayModeActive_ can't gate this — it is flipped AFTER the
-    // start restore and cleared BEFORE the stop restore, so it is provably false at
-    // the exact moment endBulkParamLoad and the counting in setStateInformation run.
+    // emit a preset marker into it (replayTransportActive_ keeps the whole
+    // transport out of the log); and the editor's load check does not count them
+    // (getStateRestoreSerial), since it reads the replay epoch instead.
+    // replayModeActive_ can't gate this — it is flipped AFTER the start restore and
+    // cleared BEFORE the stop restore, so it is provably false at the exact moment
+    // endBulkParamLoad and the counting in setStateInformation run.
     bool inReplayTransportRestore_ = false;
     // Snapshots the replay start state (getStateInformation: live APVTS, or the
     // user's patch beneath a running replay), gated by eventLogRealEventLogged_.
@@ -1966,6 +1967,17 @@ private:
     // replayModeActive_ is true. nextNoteIdx / nextGenIdx are audio-thread-only;
     // nextParamIdx is message-thread-only (replayTimerTick).
     std::atomic<bool>     replayModeActive_ { false };
+    // The replay TRANSPORT, wider than replayModeActive_ (#33): raised in
+    // startReplay before the tape's start patch is restored, lowered in
+    // stopReplay after the user's patch, LRO and transport values are back.
+    // The live event log stays closed for exactly this span
+    // (eventLogRecordingActive), and prepareToPlay takes no start patch inside
+    // it. Keyed on replayModeActive_, the log was open in the two windows that
+    // flag leaves on either side: Play's restore logged the transport values
+    // setStateInformation resets, and Stop's let a sequencer the tape left
+    // running, and tape events still in flight, land as the live log's first
+    // events, on the tape's patch.
+    std::atomic<bool>     replayTransportActive_ { false };
     std::atomic<juce::uint32> stateRestoreSerial_ { 0 };   // see getStateRestoreSerial()
     ReplayState           replayState_;
     std::atomic<uint64_t> replayPlayhead_        { 0 };   // audio thread writes, both read (TAPE samples)
@@ -2040,19 +2052,14 @@ private:
     float preReplayRepromptStance_  = 0.0f;
     float preReplayDcoStance_       = 0.0f;   // the LCO twin; setStateInformation zeroes it too
 
-    // Names the preset_loaded marker that setStateInformation's OWN BulkParamLoadGuard
-    // emits (it commits unnamed by default). Set immediately before the call, consumed
-    // there. Exists because that guard is not reentrant: wrapping setStateInformation
-    // in a second guard would end suppression early and log a doubled marker.
-    juce::String stateRestoreMarkerName_;
-
     // True only when a live session should be written to the .t5evt log: recording
-    // is on AND we are not replaying one (a replay's injected notes and re-applied
-    // params must not feed back into a new recording).
+    // is on AND no replay transport is running (a replay's injected notes,
+    // re-applied params and its own start/stop restores must not feed back into a
+    // new recording — see replayTransportActive_).
     bool eventLogRecordingActive() const noexcept
     {
         return eventLogEnabled_.load(std::memory_order_relaxed)
-            && ! replayModeActive_.load(std::memory_order_relaxed);
+            && ! replayTransportActive_.load(std::memory_order_relaxed);
     }
 
     // skipLeadForArp: when the seq-drives-arp path is about to erase() the lead

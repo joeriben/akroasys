@@ -1236,7 +1236,9 @@ void T5ynthProcessor::endBulkParamLoad(const juce::String& presetName)
         return;
 
     // A replay's own start/stop restore is not a session event — no start-state
-    // capture, no preset marker into the live log. (See inReplayTransportRestore_.)
+    // capture, no preset marker into the live log. eventLogRecordingActive()
+    // above already says so for the whole transport (#33); this covers the
+    // restore call itself by name. (See inReplayTransportRestore_.)
     if (inReplayTransportRestore_)
         return;
 
@@ -1591,11 +1593,13 @@ bool T5ynthProcessor::startReplay(const EventLogReader& reader)
     // Restore the start-state (decoded and validated at the top) so the engine is in
     // the exact configuration the session was recorded with. setStateInformation
     // guards the param flood itself — do NOT wrap it in a second BulkParamLoadGuard;
-    // the suppress flag is a plain bool, not a counter. inReplayTransportRestore_
-    // keeps this restore out of any live recording (start-state + marker) and out
-    // of the editor's load count (the replay epoch moved below stands for it).
+    // the suppress flag is a plain bool, not a counter. The transport opens FIRST
+    // (#33): from here until stopReplay has given everything back, nothing reaches
+    // a live recording — not the transport values this restore resets after its
+    // bulk-load guard. inReplayTransportRestore_ keeps this restore out of the
+    // editor's load count (the replay epoch moved below stands for it).
+    replayTransportActive_.store(true, std::memory_order_release);
     inReplayTransportRestore_ = true;
-    stateRestoreMarkerName_ = "replay_start";
     setStateInformation(startStateBytes.getData(), static_cast<int>(startStateBytes.getDataSize()));
     inReplayTransportRestore_ = false;
 
@@ -1644,17 +1648,16 @@ void T5ynthProcessor::stopReplay()
     requestMidiPanic();
 
     // Hand the user their patch back (see preReplayPatch_). Done after the flag is
-    // cleared. inReplayTransportRestore_ keeps the restore out of a live recording
-    // (endBulkParamLoad writes no preset marker for it) and out of the editor's
-    // load count.
+    // cleared; the live log stays closed until the end of this function
+    // (replayTransportActive_). inReplayTransportRestore_ keeps the restore out of
+    // the editor's load count.
     if (preReplayPatch_.getSize() > 0)
     {
         // Move it out first: setStateInformation must not read a member this call
         // could otherwise re-enter, and a failed restore must not retry forever.
         const juce::MemoryBlock patch = std::move(preReplayPatch_);
         preReplayPatch_.reset();
-        stateRestoreMarkerName_ = "replay_end";   // setStateInformation's own guard names the marker
-        inReplayTransportRestore_ = true;          // out of a live recording and the editor's load count
+        inReplayTransportRestore_ = true;          // out of the editor's load count
         setStateInformation(patch.getData(), static_cast<int>(patch.getSize()));
         inReplayTransportRestore_ = false;
 
@@ -1695,6 +1698,11 @@ void T5ynthProcessor::stopReplay()
         setAuthorSettings(lro.authorSettings);
         authorSettingsGeneration_ = lro.authorSettingsGeneration;
     }
+
+    // Everything is given back: the live log may record again (#33). Lowered
+    // last, so neither the restore above nor anything the tape left running —
+    // a sequencer, a step still in flight — lands in it on the tape's patch.
+    replayTransportActive_.store(false, std::memory_order_release);
 }
 
 bool T5ynthProcessor::takeDueReplayGeneration(GenerationEventLogEntry& out)
@@ -2857,13 +2865,13 @@ void T5ynthProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     // Fallback start-state capture: if recording is enabled but nothing has loaded a
     // patch (user just plays from the init patch), the header would otherwise carry
     // no start-state. Reads live APVTS, so it's also correct after a host restore.
-    // Not during a replay: getStateInformation then copies preReplayPatch_, and
+    // Not inside a replay transport (#33), which is wider than isReplayActive():
     // this may run on the audio-device setup thread (see the Csound comment
-    // below), where that copy would race stopReplay moving the block out. A
-    // replay needs no fallback here: Record switched on during the tape takes
-    // its start patch in setEventLogEnabled, and Record already on took one
-    // before Play (the transport restores do not capture).
-    if (! isReplayActive())
+    // below), and inside Play's or Stop's restore it would take the tape's patch
+    // or a half-restored one. A replay needs no fallback here: Record switched on
+    // during the tape takes its start patch in setEventLogEnabled, and Record
+    // already on took one before Play (the transport restores do not capture).
+    if (! replayTransportActive_.load(std::memory_order_acquire))
         captureEventLogStartStateIfPending();
 
     masterOsc.prepare(sampleRate, samplesPerBlock);
@@ -10416,12 +10424,6 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
     dcoPrevEngineMode_ = -1;
     lcoEngineMode_ = -1;
 
-    // Consume the caller's marker name HERE, not inside the guard block below: a
-    // blob that fails the xml/tag check never reaches the guard, and a name left
-    // behind would mislabel the next, unrelated DAW-session restore.
-    const juce::String markerName = stateRestoreMarkerName_;
-    stateRestoreMarkerName_.clear();
-
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     const bool takesState = xml != nullptr && xml->hasTagName(parameters.state.getType());
     // The editor's load check (getStateRestoreSerial) counts only a state that
@@ -10696,9 +10698,9 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
     // so flipping the switch on it must not fetch the previous sound's knobs.
     forgetAuthorSettings();
     parameters.replaceState(loadedTree);
-        // Unnamed for a DAW-session restore; the replay transport names its own
-        // (replay_start / replay_end) via stateRestoreMarkerName_.
-        eventLogGuard.commit(markerName);
+        // Unnamed: a DAW-session restore. The replay transport's own restores
+        // write no marker at all (endBulkParamLoad, eventLogRecordingActive).
+        eventLogGuard.commit({});
 
         // The phrase motif. A state without one (saved before the phrase
         // sequencer existed) restores the empty record, which the seed and
