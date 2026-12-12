@@ -250,6 +250,24 @@ def render(body, dur=4.0, freq=220.0, glide=None, keep=None, preroll=0.0):
             shutil.rmtree(d, ignore_errors=True)
 
 
+def _csound_command():
+    """The argv prefix that renders a CSD, chosen exactly as the backend's gates
+    choose it (lco_write._render_command). Exits when nothing can render: a
+    meter with no Csound behind it has nothing to measure."""
+    command = W._render_command()
+    if command is None:
+        sys.exit("lco_measure: " + W.NO_COMPILER)
+    return command
+
+
+def _csound_env(command):
+    """The child environment lco_write gives `command`. A command that cannot
+    load the engine's opcode modules has already been named on stderr by
+    lco_write when it was chosen (_warn_cli_without_engine_modules): the
+    numbers then describe a different Csound than the one the plugin plays."""
+    return W._csound_child_env(command[0])
+
+
 def _render_into(d, body, dur, freq, glide, preroll):
     csd = scaffold(body, dur, freq, glide, preroll)
     d.mkdir(parents=True, exist_ok=True)
@@ -260,13 +278,17 @@ def _render_into(d, body, dur, freq, glide, preroll):
     # system Csound at all it does not render. `_csound_child_env` sets
     # OPCODE6DIR64 for the CHILD only, from the same vendored payload
     # CsoundEngine.cpp points the engine at. BJ 2026-08-05: "wir arbeiten nicht
-    # mit der homebrew-installation". Only for a `csound` that runs as that
-    # payload's architecture: an x86_64 one (Rosetta Homebrew on Apple Silicon)
-    # cannot load its modules, gets none, and renders with its own install's.
-    r = subprocess.run(["csound", "-W", "--format=float", "-o", str(d / "o.wav"),
-                        "-m0", "-d", str(d / "x.csd")],
+    # mit der homebrew-installation". Which Csound renders is the backend's own
+    # choice (`_render_command`): a CLI that can load those modules, else the
+    # app's render child on the engine's library — never a `csound` that runs as
+    # another architecture (Rosetta Homebrew on Apple Silicon) while that child
+    # is available (#42). `-o` glued to its path: the render child takes one
+    # option per argument, and the CLI has always accepted the glued form.
+    command = _csound_command()
+    r = subprocess.run(command + ["-W", "--format=float", f"-o{d / 'o.wav'}",
+                                  "-m0", "-d", str(d / "x.csd")],
                        capture_output=True, text=True, timeout=120,
-                       env=W._csound_child_env("csound"))
+                       env=_csound_env(command))
     err = re.sub(r"\x1b\[[0-9;]*m", "", r.stderr)
     if r.returncode != 0:
         bad = " | ".join(l for l in err.splitlines() if "error" in l.lower())
@@ -428,9 +450,10 @@ def _clip_transfer():
     d = Path(tempfile.mkdtemp())
     try:
         (d / "c.csd").write_text(csd)
-        r = subprocess.run(["csound", "-n", "-d", str(d / "c.csd")],
+        command = _csound_command()
+        r = subprocess.run(command + ["-n", "-d", str(d / "c.csd")],
                            capture_output=True, text=True, timeout=60,
-                           env=W._csound_child_env("csound"))
+                           env=_csound_env(command))
     finally:
         shutil.rmtree(d, ignore_errors=True)
     rows = []

@@ -2633,7 +2633,9 @@ _AFTER_BODY = len(("x" + _TAIL + _SCORE).splitlines()) - 1
 #      exists to serve, while the engine next to it compiled fine.
 #
 # Both are the same compiler the engine runs, which is the point: a gate that
-# is not the thing that later judges is not a gate.
+# is not the thing that later judges is not a gate. So a CLI that cannot load
+# the engine's opcode modules (a Rosetta Homebrew csound beside the arm64
+# payload, #42) gives way to the library whenever the library has them.
 #
 # A gate that PERFORMS needs both halves at once, and for a long time it only
 # had the first: `csoundStart` in this process would run an authored orchestra
@@ -2673,28 +2675,139 @@ def _executable(path):
     return bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def _csound_binary():
-    """Absolute path to a usable Csound CLI, or None.
-
-    T5YNTH_CSOUND is validated like any other candidate: a directory, a
+def _installed_clis():
+    """Every usable installed Csound CLI, in lookup order (PATH first, then the
+    fixed candidates), without duplicates. T5YNTH_CSOUND, when set, is the only
+    one: it is validated like any other candidate — a directory, a
     non-executable file or a leftover bare "csound" would otherwise be returned
     as a compiler, and the failure would surface six inferences later as the
-    author's fault instead of the setting's."""
+    author's fault instead of the setting's — and an invalid setting yields none
+    rather than a different binary than the one asked for."""
     explicit = os.environ.get("T5YNTH_CSOUND")
     if explicit:
         if _executable(explicit):
-            return explicit
+            return [explicit]
         resolved = shutil.which(explicit)
-        if _executable(resolved):
-            return resolved
-        return None
-    found = shutil.which("csound")
-    if _executable(found):
-        return found
-    for cand in _CSOUND_CANDIDATES:
-        if _executable(cand):
+        return [resolved] if _executable(resolved) else []
+    found = []
+    for cand in [shutil.which("csound")] + list(_CSOUND_CANDIDATES):
+        if _executable(cand) and cand not in found:
+            found.append(cand)
+    return found
+
+
+def _cli_misses_engine_modules(binary):
+    """True when `binary` would run WITHOUT the opcode modules the engine plays
+    with: on macOS, the shipped payload has an Opcodes64, and none of the
+    candidates' Opcodes64 loads into the architecture this CLI runs as. The case
+    is a Rosetta Homebrew csound (x86_64, /usr/local) on Apple Silicon beside the
+    arm64-only payload: since #27 it renders with its own install's modules
+    instead of none, but that is still a different vocabulary from the engine's,
+    and every gate and measurement through it judges a different Csound.
+
+    The payload counts only where it is the engine's: it must have modules for
+    the architecture this Mac runs natively (_native_arch). On an Intel Mac the
+    checkout's arm64 payload is not what the engine plays (CMake vendors it for
+    arm64 only), so a native x86_64 CLI misses nothing there.
+
+    False wherever that cannot be told, as before the check existed: not macOS
+    (Linux and Windows have no per-architecture payload here), an architecture
+    that cannot be read (a wrapper script, a file that is not Mach-O), or no
+    payload modules for this Mac at all, where nothing better is on offer."""
+    if sys.platform != "darwin":
+        return False
+    arch = _spawned_arch(binary)
+    if arch is None:
+        return False
+    return _csound_opcodedir(_native_arch()) is not None and _csound_opcodedir(arch) is None
+
+
+def _native_arch():
+    """The architecture this Mac runs natively: "arm64" on Apple Silicon — also
+    when this process is itself translated by Rosetta, where platform.machine()
+    says x86_64 — and "x86_64" on an Intel Mac, where the sysctl does not exist."""
+    try:
+        libc = ctypes.CDLL(None)
+        fn = libc.sysctlbyname
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+                       ctypes.c_void_p, ctypes.c_size_t]
+        value = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if fn(b"hw.optional.arm64", ctypes.byref(value), ctypes.byref(size), None, 0) == 0:
+            return "arm64" if value.value == 1 else "x86_64"
+        return "x86_64"
+    except (OSError, AttributeError):
+        return platform.machine()
+
+
+_warned_clis = set()
+
+
+def _warn_cli_without_engine_modules(binary):
+    """Say once per process, on stderr, that a CLI is used although it cannot
+    load the engine's opcode modules. Used only where nothing that can is
+    reachable, which before #42 happened silently."""
+    if binary in _warned_clis:
+        return
+    _warned_clis.add(binary)
+    print(f"lco_write: {binary} runs as {_spawned_arch(binary)} and cannot load the "
+          "opcode modules the engine ships; it compiles and renders with its own "
+          "install's modules, a different vocabulary from the engine's",
+          file=sys.stderr, flush=True)
+
+
+def _library_has_engine_modules(perform=False):
+    """True when the in-process Csound library is one with the shipped opcode
+    modules beside it — the engine's own library and vocabulary (_csound_library
+    points Csound there with csoundSetOpcodedir), which a compile check through
+    it and the render child, which loads the same library, then judge by.
+    `perform` additionally requires the entry points render_child_main needs.
+    ONE predicate for both gates, so the syntax check and the perform check can
+    never be routed to two different vocabularies in one authoring turn."""
+    lib = _csound_library()
+    if lib is None or _opcodedir_beside(_csound_lib_path) is None:
+        return False
+    return not perform or hasattr(lib, "csoundPerformKsmps")
+
+
+def _explicit_cli():
+    """(set, path): whether T5YNTH_CSOUND is set, and the CLI it names (None
+    when it names nothing usable). The setting names THE compiler, so it is
+    never swapped for another; one that cannot load the engine's opcode
+    modules is used all the same, with the warning."""
+    if not os.environ.get("T5YNTH_CSOUND"):
+        return False, None
+    clis = _installed_clis()
+    path = clis[0] if clis else None
+    if path is not None and _cli_misses_engine_modules(path):
+        _warn_cli_without_engine_modules(path)
+    return True, path
+
+
+def _csound_binary():
+    """Absolute path to the Csound CLI the compile check should use, or None.
+
+    T5YNTH_CSOUND, when set, as it stands (_explicit_cli). Otherwise a CLI that
+    can load the engine's opcode modules first, in lookup order. One that cannot
+    (_cli_misses_engine_modules) is passed over for the in-process library when
+    that library carries the engine's modules, which is the compiler the engine
+    itself runs (#42); it is still used, with a warning, where nothing else can
+    compile with them, because refusing to author over it would be worse than a
+    check against a near-identical vocabulary."""
+    explicit_set, explicit = _explicit_cli()
+    if explicit_set:
+        return explicit
+    stray = None
+    for cand in _installed_clis():
+        if not _cli_misses_engine_modules(cand):
             return cand
-    return None
+        if stray is None:
+            stray = cand
+    if stray is None or _library_has_engine_modules():
+        return None
+    _warn_cli_without_engine_modules(stray)
+    return stray
 
 
 # Mach-O cputype values (mach/machine.h): CPU_ARCH_ABI64 | CPU_TYPE_X86, and
@@ -2933,7 +3046,7 @@ def _csound_child_env(executable):
 
 def _csound_library():
     """A loaded CsoundLib64 handle with the entry points the gate needs, or None."""
-    global _csound_lib_cache
+    global _csound_lib_cache, _csound_lib_path
     if _csound_lib_cache is not False:
         return _csound_lib_cache
 
@@ -3006,11 +3119,13 @@ def _csound_library():
         if rawwaves:
             os.environ["RAWWAVE_PATH"] = rawwaves + os.sep
         _csound_lib_cache = lib
+        _csound_lib_path = cand
         break
     return _csound_lib_cache
 
 
 _csound_lib_cache = False   # False = not looked for yet; None = looked, absent
+_csound_lib_path = None     # the candidate _csound_lib_cache was loaded from
 
 
 def _check_via_library(csd):
@@ -3175,13 +3290,37 @@ def _render_command():
     and on a developer machine it is already there. Otherwise this app itself,
     through `render_child_main`. Both are a separate process holding the same
     compiler the engine holds; the caller appends Csound options and a path and
-    cannot tell them apart."""
-    binary = _csound_binary()
-    if binary is not None:
-        return [binary]
+    cannot tell them apart. A CLI that cannot load the engine's opcode modules
+    (_cli_misses_engine_modules) is not that compiler, so it ranks below this
+    app's child when the child has the engine's library, and is used, with a
+    warning, only when nothing else can perform."""
+    explicit_set, explicit = _explicit_cli()
+    if explicit_set and explicit is not None:
+        return [explicit]
+    stray = None
+    for cand in ([] if explicit_set else _installed_clis()):
+        if not _cli_misses_engine_modules(cand):
+            return [cand]
+        if stray is None:
+            stray = cand
+    # A CLI that cannot load the engine's opcode modules comes after this app's
+    # own child when that child performs with them (#42) — the same test
+    # _csound_binary applies, so both gates take the same side — and before
+    # nothing at all.
+    child = _render_child_command() if _library_has_engine_modules(perform=True) else None
+    if child is not None:
+        return child
+    if stray is not None:
+        _warn_cli_without_engine_modules(stray)
+        return [stray]
     lib = _csound_library()
     if lib is None or not hasattr(lib, "csoundPerformKsmps"):
         return None
+    return _render_child_command()
+
+
+def _render_child_command():
+    """This app re-run as a Csound child (render_child_main), or None."""
     if getattr(sys, "frozen", False):
         return [sys.executable, RENDER_FLAG]
     # Source tree: the frozen bundle's single entry point is this module's
