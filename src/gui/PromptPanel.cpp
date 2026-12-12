@@ -3241,36 +3241,48 @@ void PromptPanel::triggerDcoBake()
         // and what it was sent back for. Only attempt-1 frames flip the line —
         // during a repair the caption belongs to onAttempt, and a body frame
         // overwriting it would erase the one sight of the loop the user has.
-        auto onThinking = [safeThis](int attempt, const juce::String& thinking)
+        // Each frame carries the load epoch its pass was asked at (#40): a pass a
+        // load has overtaken publishes nothing (publish -> lroPassOutlivedLoad),
+        // and its stream must not either — it kept writing the overtaken pass's
+        // reasoning, code and repair lines into the card of an instrument that is
+        // no longer on screen. Same comparison as the landing, without its
+        // status write: the landing says it once.
+        auto onThinking = [safeThis, askedAtLoad](int attempt, const juce::String& thinking)
         {
-            juce::MessageManager::callAsync([safeThis, attempt, thinking]()
+            juce::MessageManager::callAsync([safeThis, attempt, thinking, askedAtLoad]()
             {
                 if (auto* self = safeThis.getComponent())
                 {
+                    if (! (askedAtLoad == self->lroLoadEpoch()))
+                        return;
                     if (attempt == 1)
                         self->dcoTraceView.setStatusLine("Writing the instrument");
                     self->dcoTraceView.setLiveThinking(attempt, thinking);
                 }
             });
         };
-        auto onBody = [safeThis](int attempt, const juce::String& code)
+        auto onBody = [safeThis, askedAtLoad](int attempt, const juce::String& code)
         {
-            juce::MessageManager::callAsync([safeThis, attempt, code]()
+            juce::MessageManager::callAsync([safeThis, attempt, code, askedAtLoad]()
             {
                 if (auto* self = safeThis.getComponent())
                 {
+                    if (! (askedAtLoad == self->lroLoadEpoch()))
+                        return;
                     if (attempt == 1)
                         self->dcoTraceView.setStatusLine("Writing the instrument");
                     self->dcoTraceView.setLiveBody(attempt, code);
                 }
             });
         };
-        auto onAttempt = [safeThis](int attempt, int maxTries, const juce::String& errors)
+        auto onAttempt = [safeThis, askedAtLoad](int attempt, int maxTries, const juce::String& errors)
         {
-            juce::MessageManager::callAsync([safeThis, attempt, maxTries, errors]()
+            juce::MessageManager::callAsync([safeThis, attempt, maxTries, errors, askedAtLoad]()
             {
                 if (auto* self = safeThis.getComponent())
                 {
+                    if (! (askedAtLoad == self->lroLoadEpoch()))
+                        return;
                     juce::String line("Repairing (attempt ");
                     line << attempt;
                     if (maxTries > 0)
