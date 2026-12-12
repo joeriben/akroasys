@@ -259,15 +259,22 @@ bool EventLogReader::parsePresetLoadedEvent(const juce::var& obj)
 
 void EventLogReader::sortByTimestamp()
 {
-    std::sort(noteEvents_.begin(), noteEvents_.end(),
+    // STABLE, every list (#30). Entries with equal timestamps are common: every
+    // parameter change inside one audio block carries that block's sample count,
+    // so do several CCs in one block and the transport values a state restore
+    // resets one after the other. Within each list the file order is the order
+    // they were logged in (the writer drains each ingress FIFO in order), and
+    // std::sort may reorder equal keys — two writes of one parameter could then
+    // replay in the wrong order and leave it on the earlier value.
+    std::stable_sort(noteEvents_.begin(), noteEvents_.end(),
               [](const NoteEventLogEntry& a, const NoteEventLogEntry& b) { return a.timestamp < b.timestamp; });
 
-    std::sort(paramEvents_.begin(), paramEvents_.end(),
+    std::stable_sort(paramEvents_.begin(), paramEvents_.end(),
               [](const ParsedParamEvent& a, const ParsedParamEvent& b) { return a.timestamp < b.timestamp; });
 
-    std::sort(generationEvents_.begin(), generationEvents_.end(),
+    std::stable_sort(generationEvents_.begin(), generationEvents_.end(),
               [](const GenerationEventLogEntry& a, const GenerationEventLogEntry& b) { return a.timestamp < b.timestamp; });
 
-    std::sort(presetLoadedEvents_.begin(), presetLoadedEvents_.end(),
+    std::stable_sort(presetLoadedEvents_.begin(), presetLoadedEvents_.end(),
               [](const PresetLoadedLogEntry& a, const PresetLoadedLogEntry& b) { return a.timestamp < b.timestamp; });
 }
