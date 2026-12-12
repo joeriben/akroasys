@@ -1734,11 +1734,12 @@ void T5ynthProcessor::stopReplay()
     // author's settings request exactly as it stood — its generation (the LRO
     // card adopted that one and would otherwise call it "a different patch")
     // and the record of what it borrowed, so those knobs can still be handed
-    // back. Then reconciled, as the KNOBS switch and the engine say now: in
-    // Csound mode with the switch on the request is taken again (what it
-    // borrowed goes back first, so nothing is borrowed twice); anywhere else the
-    // borrowed knobs go back — including the ones a host flip to a neural mode
-    // just before Play left on the patch with the give-back still pending.
+    // back. With the patch back as well, that is the state before Play, so in
+    // Csound mode with KNOBS on nothing more is done: taking the request again
+    // would write the author's values over knobs the player had moved. Where it
+    // may not hold, the borrowed knobs go back now — including the ones a host
+    // flip to a neural mode just before Play left on the patch with the
+    // give-back still pending; a knob the player moved stays theirs.
     if (preReplayKept_ && superseded)
         preReplayKept_.reset();
     if (preReplayKept_)
@@ -1753,7 +1754,8 @@ void T5ynthProcessor::stopReplay()
         authorSetParams_          = std::move(kept.authorSetParams);
         authorAppliedLines_       = std::move(kept.authorAppliedLines);
         ++authorSettingsRevision_;
-        reconcileAuthorSettings();
+        if (! authorMayHoldSettings())
+            releaseAuthorSettings();
     }
 
     // An orchestra this Stop asked for — the patch's own or the given-back LRO —
@@ -3270,6 +3272,10 @@ bool T5ynthProcessor::takeLroGiveBackWatch()
 
 bool T5ynthProcessor::csoundSwapQueued() const
 {
+    // A give-back retry owed counts too (#36): between its compile failing and
+    // the async pass that asks again, a watch must not settle on the error.
+    if (lroGiveBackRetryOwed_.load(std::memory_order_acquire))
+        return true;
     std::lock_guard<std::mutex> lock(csoundRequestMutex_);
     return csoundSwapRequestGeneration_ != csoundSwapStartedGeneration_;
 }
@@ -5799,13 +5805,18 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         {
             csoundFadePos_ = 0;
             // A swap asked with adoptWithoutFade (#36) — Stop's give-back while
-            // another engine played — is taken over a single sample: the
-            // outgoing engine holds the tape's instrument, which must not sound.
-            const bool noFade = csoundSwapNoFade_.exchange(false, std::memory_order_acq_rel);
+            // another engine played — is taken over a single sample, but only if
+            // Csound did not render in the last block: then this is the switch
+            // back to the LRO and the outgoing engine, which holds the tape's
+            // instrument, never sounded. Once it has (the switch came before the
+            // compile landed), a held note gets the Regen-XFade crossfade.
+            const bool noFade = csoundSwapNoFade_.exchange(false, std::memory_order_acq_rel)
+                             && ! csoundSoundedLastBlock_;
             csoundFadeLen_ = noFade ? 1
                 : juce::jmax(1, juce::roundToInt(bp.driftCrossfade * 0.001f * (float) getSampleRate()));
             csoundSwapFading_.store(true, std::memory_order_release);
         }
+        csoundSoundedLastBlock_ = csoundActive;
 
         bool csoundFadingNow = csoundActive && csoundSwapFading_.load(std::memory_order_acquire);
         const int csoundOtherIdx = 1 - csoundActiveIdxNow;   // only meaningful while csoundFadingNow
@@ -13736,7 +13747,20 @@ void T5ynthProcessor::handleAsyncUpdate()
     // stops here and shows in the compile watch.
     if (static_cast<int>(paramCache.engineMode->load()) == static_cast<int>(EngineMode::Csound)
         && lroGiveBackRetryOwed_.exchange(false, std::memory_order_acq_rel))
-        requestCsoundOrchestra(getCsoundOrchestraText());
+    {
+        // The given-back text, and only if nothing was requested after it: a
+        // newer orchestra supersedes the give-back, retry and all.
+        juce::String retryText;
+        bool retry = false;
+        {
+            std::lock_guard<std::mutex> requestLock(csoundRequestMutex_);
+            retry = csoundSwapRequestGeneration_ == lroGiveBackRetryGeneration_;
+            retryText = lroGiveBackRetryText_;
+            lroGiveBackRetryText_.clear();
+        }
+        if (retry)
+            requestCsoundOrchestra(retryText);
+    }
 
     // #37: try_lock, never a blocking lock, here and in the two blocks below. A
     // holder is a compile thread (it re-triggers this async update when it is
@@ -13967,6 +13991,11 @@ void T5ynthProcessor::handleAsyncUpdate()
                         {
                             lroGiveBackGeneration_ = 0;
                             giveBackFailed = ! ok;
+                            if (giveBackFailed)
+                            {
+                                lroGiveBackRetryGeneration_ = myGeneration;
+                                lroGiveBackRetryText_ = textCopy;
+                            }
                         }
                     }
                     if (giveBackFailed)

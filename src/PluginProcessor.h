@@ -1332,6 +1332,12 @@ private:
     // for the tail of the previous block that had no further MIDI event to
     // trigger a write. Untouched (irrelevant) whenever engine mode isn't Csound.
     int csoundLastWritePos_ = 0;
+    // Audio-thread-only: whether the Csound engines rendered in the last block
+    // that ran synthesis. A swap asked with adoptWithoutFade is taken over one
+    // sample only when they did NOT (#36): once Csound is sounding, the outgoing
+    // engine is audible and a held note gets the Regen-XFade crossfade like any
+    // other swap (platform invariant).
+    bool csoundSoundedLastBlock_ = false;
 
     // ── Csound orchestra swap (Phase-2 spec S4/S8) ──────────────────────────
     // Pending request state, guarded by csoundRequestMutex_ (#37), NEVER
@@ -1365,8 +1371,11 @@ private:
     // The request generation Stop gave back (#36), 0 when none is outstanding.
     // Its compile failing raises lroGiveBackRetryOwed_ once: a given-back
     // orchestra that fails to compile is requested again when Csound plays,
-    // instead of leaving the tape's instrument in the engine.
+    // instead of leaving the tape's instrument in the engine. The retry asks
+    // for THAT text, and only while no request has come after it.
     uint64_t lroGiveBackGeneration_ = 0;
+    uint64_t lroGiveBackRetryGeneration_ = 0;
+    juce::String lroGiveBackRetryText_;
 
     // Published by the compile thread on success (release); consumed by
     // processBlock at the startBlock site (acquire) to arm the fade (S5).
