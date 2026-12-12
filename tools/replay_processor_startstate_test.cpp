@@ -16,6 +16,7 @@
 #include "eventlog/EventLogReader.h"
 
 #include <cstdio>
+#include <cmath>
 
 static int failures = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { std::printf("  FAIL: %s\n", msg); ++failures; } \
@@ -179,6 +180,38 @@ int main()
         CHECK(live.getNoteEvents().empty(), "#33: no replayed note reached the live log");
         CHECK(live.getHeader().startStateBase64 == liveBase64,
               "live log start-state still the user's patch, not a tape's");
+    }
+
+    // ── #34: a host state load during a replay ends the tape and is KEPT ─────
+    // Before, setStateInformation ran under the tape and Stop then put the
+    // pre-replay patch back over the host's load.
+    {
+        auto setVol = [&proc](float db)
+        {
+            if (auto* p = proc.getValueTreeState().getParameter(PID::masterVol))
+                p->setValueNotifyingHost(p->convertTo0to1(db));
+        };
+        auto volNow = [&proc]
+        {
+            return proc.getValueTreeState().getRawParameterValue(PID::masterVol)->load();
+        };
+        setVol(-20.0f);
+        juce::MemoryBlock hostBlob;
+        proc.getStateInformation(hostBlob);          // the "project" the host will load
+        setVol(-7.0f);                               // the user's patch beneath the tape
+
+        EventLogReader tape;
+        CHECK(tape.loadFile(file), "#34: live log re-read as a tape");
+        CHECK(proc.startReplay(tape), "#34: tape plays");
+        proc.setStateInformation(hostBlob.getData(), (int) hostBlob.getSize());
+        CHECK(! proc.isReplayActive(), "#34: a host load ends the running tape");
+        CHECK(std::abs(volNow() - (-20.0f)) < 0.05f, "#34: the host's state is what stands afterwards");
+        juce::MemoryBlock after;
+        proc.getStateInformation(after);
+        CHECK(after.getSize() > 0 && ! proc.isReplayActive(),
+              "#34: a later host save reads the live state, not the pre-replay stash");
+        proc.stopReplay();                            // idempotent: nothing more to give back
+        CHECK(std::abs(volNow() - (-20.0f)) < 0.05f, "#34: a late Stop does not restore over the host's load");
     }
 
     // ── #31: Record on, load, Record off, edit, Record on → the tape starts

@@ -673,6 +673,12 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
     {
         endReplayUi(juce::String::fromUTF8("Replay finished \xe2\x80\x94 patch restored"));
     };
+    // Cleared in ~MainPanel like the one above. The tape was stopped and the
+    // user's patch given back before the host's state was taken (#34).
+    processorRef.onReplayEndedByHostLoad = [this]
+    {
+        endReplayUi(juce::String::fromUTF8("Replay stopped \xe2\x80\x94 the host loaded a state"));
+    };
     statusBar.onSettings     = [this] { if (settingsVisible) hideSettings(); else showSettings(); };
     statusBar.onManual       = [this] { showManual(); };
     statusBar.onMidiPanic    = [this] { processorRef.requestMidiPanic(); };
@@ -3254,6 +3260,7 @@ MainPanel::~MainPanel()
 
     statusBar.onMidiOutputDeviceChanged = nullptr;
     processorRef.onReplayFinished = nullptr;   // captures `this`; processor outlives us
+    processorRef.onReplayEndedByHostLoad = nullptr;
     processorRef.onMidiLearnStateChanged = nullptr;
     processorRef.onGenerateRequested = nullptr;
     processorRef.onSnapshotRequested = nullptr;

@@ -1238,8 +1238,8 @@ void T5ynthProcessor::endBulkParamLoad(const juce::String& presetName)
     // A replay's own start/stop restore is not a session event — no start-state
     // capture, no preset marker into the live log. eventLogRecordingActive()
     // above already says so for the whole transport (#33); this covers the
-    // restore call itself by name. (See inReplayTransportRestore_.)
-    if (inReplayTransportRestore_)
+    // restore call itself by name. (See inReplayTransportRestore().)
+    if (inReplayTransportRestore())
         return;
 
     // A preset/state load before the first musical event IS this session's start
@@ -1507,6 +1507,9 @@ bool T5ynthProcessor::startReplay(const EventLogReader& reader)
             return false;
     }
 
+    // The whole transport is one critical section against host state calls (#34).
+    const std::lock_guard<std::recursive_mutex> transportLock(replayTransportMutex_);
+
     // Stopping first also restores the user's patch, so the snapshot taken below is
     // theirs and not the outgoing tape's.
     if (isReplayActive())
@@ -1596,12 +1599,12 @@ bool T5ynthProcessor::startReplay(const EventLogReader& reader)
     // the suppress flag is a plain bool, not a counter. The transport opens FIRST
     // (#33): from here until stopReplay has given everything back, nothing reaches
     // a live recording — not the transport values this restore resets after its
-    // bulk-load guard. inReplayTransportRestore_ keeps this restore out of the
+    // bulk-load guard. inReplayTransportRestore() keeps this restore out of the
     // editor's load count (the replay epoch moved below stands for it).
     replayTransportActive_.store(true, std::memory_order_release);
-    inReplayTransportRestore_ = true;
+    replayRestoreThread_.store(juce::Thread::getCurrentThreadId(), std::memory_order_release);
     setStateInformation(startStateBytes.getData(), static_cast<int>(startStateBytes.getDataSize()));
-    inReplayTransportRestore_ = false;
+    replayRestoreThread_.store(nullptr, std::memory_order_release);
 
     // Publish under the callback lock: processBlock reads replayState_ by
     // reference, so the vectors must not be reseated while a block is in flight.
@@ -1635,6 +1638,10 @@ bool T5ynthProcessor::startReplay(const EventLogReader& reader)
 
 void T5ynthProcessor::stopReplay()
 {
+    // Against host state calls, and against a second stop: the tape-end timer on
+    // the message thread and a host load ending the tape on another (#34).
+    const std::lock_guard<std::recursive_mutex> transportLock(replayTransportMutex_);
+
     replayTimer_.stopTimer();
 
     // Clear the flag first so the audio thread stops injecting on the next block;
@@ -1649,17 +1656,18 @@ void T5ynthProcessor::stopReplay()
 
     // Hand the user their patch back (see preReplayPatch_). Done after the flag is
     // cleared; the live log stays closed until the end of this function
-    // (replayTransportActive_). inReplayTransportRestore_ keeps the restore out of
+    // (replayTransportActive_). inReplayTransportRestore() keeps the restore out of
     // the editor's load count.
     if (preReplayPatch_.getSize() > 0)
     {
-        // Move it out first: setStateInformation must not read a member this call
-        // could otherwise re-enter, and a failed restore must not retry forever.
-        const juce::MemoryBlock patch = std::move(preReplayPatch_);
-        preReplayPatch_.reset();
-        inReplayTransportRestore_ = true;          // out of the editor's load count
+        // A copy, and the stash stays until the end of this function (#34): a host
+        // getStateInformation during the restore then still gets the user's patch,
+        // not a half-restored one. Restored once; it is cleared at the end whatever
+        // the restore did.
+        const juce::MemoryBlock patch = preReplayPatch_;
+        replayRestoreThread_.store(juce::Thread::getCurrentThreadId(), std::memory_order_release);
         setStateInformation(patch.getData(), static_cast<int>(patch.getSize()));
-        inReplayTransportRestore_ = false;
+        replayRestoreThread_.store(nullptr, std::memory_order_release);
 
         // setStateInformation zeroes these unconditionally ("no acoustic surprise on
         // session reopen"). Correct for a host reopening a project; wrong here, where
@@ -1702,6 +1710,9 @@ void T5ynthProcessor::stopReplay()
     // Everything is given back: the live log may record again (#33). Lowered
     // last, so neither the restore above nor anything the tape left running —
     // a sequencer, a step still in flight — lands in it on the tape's patch.
+    // The stash goes with it (#34): from here getStateInformation reads the
+    // live patch, which is the user's again.
+    preReplayPatch_.reset();
     replayTransportActive_.store(false, std::memory_order_release);
 }
 
@@ -10358,7 +10369,12 @@ void T5ynthProcessor::getStateInformation(juce::MemoryBlock& destData)
     // saving its project (or an auto-save) would silently persist the tape over
     // unsaved work. Hand back the patch we stashed at startReplay() instead.
     // startReplay() fills preReplayPatch_ through writeState, past this branch.
-    if (isReplayActive() && preReplayPatch_.getSize() > 0)
+    // Under the transport lock (#34): a host may call this off the message
+    // thread, where the copy would race startReplay writing the stash and
+    // stopReplay clearing it; and for the whole transport, Play's and Stop's
+    // restores included, not just while isReplayActive().
+    const std::lock_guard<std::recursive_mutex> transportLock(replayTransportMutex_);
+    if (replayTransportActive_.load(std::memory_order_acquire) && preReplayPatch_.getSize() > 0)
     {
         destData = preReplayPatch_;
         return;
@@ -10416,6 +10432,24 @@ bool T5ynthProcessor::stateCarriesLro() const
 
 void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    // A host load while a session log replays (#34). Taken as it stood, it ran
+    // under the tape and Stop then put preReplayPatch_ back over it: the host's
+    // project or preset was lost. It ends the tape instead, the way Stop does —
+    // the user's patch and LRO are given back first — and is then taken like
+    // any other load. The transport's own restores are told apart by thread
+    // (inReplayTransportRestore); a host call on another thread waits for the
+    // transport here rather than interleaving with it.
+    if (! inReplayTransportRestore())
+    {
+        const std::lock_guard<std::recursive_mutex> transportLock(replayTransportMutex_);
+        if (replayTransportActive_.load(std::memory_order_acquire))
+        {
+            stopReplay();
+            replayEndedByHostLoad_.store(true, std::memory_order_release);
+            triggerAsyncUpdate();
+        }
+    }
+
     // A loaded state defines its own engine mode; a stale pre-bake stash must
     // not "restore" over it when the state's audio loads below. Same for the
     // language mode a toggle left BEFORE this state arrived: restoring it would
@@ -10430,10 +10464,10 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
     // is taken on, and counts it at the start and again at the end: a host can
     // call this off the message thread, and a render or an LRO pass the editor
     // asks for meanwhile is built from a half-restored state. Not a replay's own
-    // start and stop restores (inReplayTransportRestore_): the editor reads the
+    // start and stop restores (inReplayTransportRestore): the editor reads the
     // replay epoch for those, and Stop's restore puts back the patch a render
     // asked before Play was built from.
-    const bool countsAsLoad = takesState && ! inReplayTransportRestore_;
+    const bool countsAsLoad = takesState && ! inReplayTransportRestore();
     if (countsAsLoad)
         stateRestoreSerial_.fetch_add(1, std::memory_order_acq_rel);
     if (takesState)
@@ -13379,6 +13413,11 @@ T5ynthProcessor::CcMapping T5ynthProcessor::getCcMappingCopy(int cc) const
 
 void T5ynthProcessor::handleAsyncUpdate()
 {
+    // A host load ended a running tape (#34), possibly off this thread: the
+    // editor's transport UI ends here.
+    if (replayEndedByHostLoad_.exchange(false, std::memory_order_acq_rel) && onReplayEndedByHostLoad)
+        onReplayEndedByHostLoad();
+
     // The KNOBS switch moved (click, automation or CC), or the oscillator did:
     // make the patch agree with what the two of them now say.
     if (authorReconcileWanted_.exchange(false, std::memory_order_acq_rel))

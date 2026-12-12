@@ -1939,7 +1939,29 @@ private:
     // replayModeActive_ can't gate this — it is flipped AFTER the start restore and
     // cleared BEFORE the stop restore, so it is provably false at the exact moment
     // endBulkParamLoad and the counting in setStateInformation run.
-    bool inReplayTransportRestore_ = false;
+    //
+    // Held as the THREAD making that call, not as a bool (#34): a host may call
+    // setStateInformation on another thread while the transport restores, and
+    // that call is a load of its own — read as the transport's, it would be
+    // neither counted nor allowed to end the tape. inReplayTransportRestore()
+    // is true only on the thread the transport is restoring from.
+    std::atomic<juce::Thread::ThreadID> replayRestoreThread_ { nullptr };
+    bool inReplayTransportRestore() const noexcept
+    {
+        const auto t = replayRestoreThread_.load(std::memory_order_acquire);
+        return t != nullptr && t == juce::Thread::getCurrentThreadId();
+    }
+    // Serialises the replay transport against host state calls (#34): held for
+    // the whole of startReplay and stopReplay, by a host setStateInformation
+    // while it ends a running tape, and by getStateInformation while it reads
+    // preReplayPatch_. Recursive because startReplay stops a running tape
+    // first, and the transport's own restore runs getStateInformation-reading
+    // paths on the same thread. Never taken on the audio thread.
+    mutable std::recursive_mutex replayTransportMutex_;
+    // A host state load ended a running tape (#34); handleAsyncUpdate tells the
+    // editor (onReplayEndedByHostLoad), since the load may arrive off the
+    // message thread.
+    std::atomic<bool> replayEndedByHostLoad_ { false };
     // Snapshots the replay start state (getStateInformation: live APVTS, or the
     // user's patch beneath a running replay), gated by eventLogRealEventLogged_.
     // Message thread, except the prepareToPlay fallback. Idempotent; safe to call
@@ -2003,8 +2025,11 @@ private:
     std::atomic<uint32_t> replayEpoch_ { 0 };
 
     // The user's patch, snapshotted before the tape's start-state overwrites it and
-    // put back on stopReplay() — Play must not destroy unsaved work. Message thread
-    // only; empty when no replay is running.
+    // put back on stopReplay() — Play must not destroy unsaved work. Under
+    // replayTransportMutex_ (#34): getStateInformation reads it from whatever
+    // thread the host calls on. Kept until stopReplay has finished giving it
+    // back, so a host save inside Stop's restore still gets the user's patch
+    // rather than a half-restored one. Empty when no replay is running.
     //
     // Params only. getStateInformation carries neither the generated audio buffer nor
     // the last seed/embeddings, so after a Stop the SOUND is still the tape's last
@@ -2182,6 +2207,10 @@ public:
     /** Called on the message thread when the tape runs out (replay already stopped).
      *  Set by the editor to reset its transport button; null when no editor is open. */
     std::function<void()> onReplayFinished;
+    /** Called on the message thread after a host state load ended a running tape
+     *  (#34): the tape was stopped and the user's patch given back first, then
+     *  the host's state taken. Set by the editor; null when no editor is open. */
+    std::function<void()> onReplayEndedByHostLoad;
 
     // Audio idle state (audio thread writes, GUI reads for timer gating)
     std::atomic<bool> audioIdle { false };
