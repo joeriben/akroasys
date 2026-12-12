@@ -504,7 +504,8 @@ private:
      *  and this says so on the status line. */
     bool renderOutlivedLoad(LoadEpoch askedAtLoad);
     /** True, and the render dropped with a status, when it was asked in a
-     *  Re-Prompt run a stance-Off restore has ended since (#39). */
+     *  Re-Prompt run a stance-Off restore has ended since, or is about to end
+     *  on the next tick (#39). */
     bool renderOutlivedLoopRun(unsigned int askedInLoopRun);
 
     /** The same for the LRO: an authoring pass or a Re-Prompt step that a

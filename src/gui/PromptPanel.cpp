@@ -5059,7 +5059,16 @@ bool PromptPanel::renderOutlivedLoad(LoadEpoch askedAtLoad)
 
 bool PromptPanel::renderOutlivedLoopRun(unsigned int askedInLoopRun)
 {
-    if (askedInLoopRun == loopRestoreSeq_)
+    // Also while the restore is still pending: it runs on the next timer tick,
+    // and a render landing in the up-to-100-ms gap after the stance went Off
+    // belongs to the run that is ending just the same — the timer block's own
+    // condition, read here.
+    const int stanceNow = static_cast<int>(processorRef.getValueTreeState()
+                              .getRawParameterValue(PID::repromptStance)->load());
+    const bool restorePending = stanceNow == RepromptStance::Off
+                             && prevStanceForRestore_ != RepromptStance::Off
+                             && loopOriginalsValid_;
+    if (askedInLoopRun == loopRestoreSeq_ && ! restorePending)
         return false;
     // Asked in a Re-Prompt run that has ended since (#39): the stance went Off,
     // or Play forced it Off, and the editors hold the restored originals again.
