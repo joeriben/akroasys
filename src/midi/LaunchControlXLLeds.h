@@ -247,14 +247,16 @@ struct LaunchControlXLLeds
 
     // ── Extended map — secondary parameters (CC 53-63, 70-76, 105, 108) ───────
     // Applied by populateXLDefaultBindings() alongside kPage1, so the table is
-    // active in xlDefaults_ and any controller whose knob CC falls here is
-    // immediately usable without manual CC-learn.
+    // active in xlDefaults_ while an XL output is selected, and like the rest of
+    // that layer it answers the XL only (resolveCcMapping): the standalone goes by
+    // the port, a plugin by the XL's fader channels. Another device reaches these
+    // parameters through MIDI learn.
     //
-    // This table is live whenever an XL output is selected, on every channel, so
-    // what it may hold is limited twice. CC 64-69 are the pedals of whatever else
-    // is plugged in: holding inf_steps on CC 64 meant the damper did not hold.
-    // And the XL's own buttons outside the two bottom rows must not land here
-    // either, or a tap writes a parameter; mapsLeaveTheseAlone() below keeps both.
+    // What it may hold is still limited twice, because a plugin cannot tell a
+    // keyboard on the XL's fader channel from the XL. CC 64-69 are the pedals of
+    // whatever else is plugged in: holding inf_steps on CC 64 meant the damper did
+    // not hold. And the XL's own buttons outside the two bottom rows must not land
+    // here either, or a tap writes a parameter; mapsLeaveTheseAlone() below keeps both.
     //
     // Layout:
     //   Block A CC 53-60       FX secondary, then Generation
@@ -386,6 +388,15 @@ struct LaunchControlXLLeds
         for (const auto& b : kPage1)
             if (b.cc == cc) return b.paramId;
         return nullptr;
+    }
+
+    // Whether the XL's Page-1 layout binds this CC to this param. (The extension map was
+    // never written into presets, so only Page 1 can turn up in an old one.)
+    static bool isPage1Binding(int cc, const juce::String& paramId) noexcept
+    {
+        for (const auto& b : kPage1)
+            if (b.cc == cc && paramId == b.paramId) return true;
+        return false;
     }
 
     // One-time migration for presets saved before the Row-2/Row-3 fix, where the

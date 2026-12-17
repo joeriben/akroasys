@@ -132,6 +132,83 @@ each entry is marked open in the library.
   among them the struck bar, cymbal, organ, flute, brass, strings and supersaw.
   At 1.0 they sound exactly as before.
 
+### MIDI
+
+- **The standalone tells MIDI devices apart for every controller, not only CC 7
+  and CC 11.** With an XL selected as output, everything the XL is mapped to
+  answers the XL alone: a controller on another device reaches its own MIDI-learn
+  binding or its usual meaning (volume, expression, the pedals) on every channel
+  and CC, and never moves a parameter of the XL's mapping. A plugin gets one
+  stream from its host with no origin, so there the channels decide: the XL's
+  mapping answers on channel 16 on its DAW port and on channels 1 and 16 on its
+  MIDI port, and every other channel belongs to the other devices. A Custom Mode
+  that sends on any other channel is therefore another device in a plugin.
+- **A MIDI-learned binding answers only the device it was learned from.** A
+  knob learned on a keyboard no longer moves with the XL control that sends the
+  same CC, and a control learned on the XL no longer moves with a keyboard; the
+  XL's port counts as the XL in the standalone whether or not it is the output.
+  A parameter can be learned on both, and the learn menu shows and clears both
+  ("Bound to CC 20, XL CC 13"). Presets store the device with each binding.
+  Presets saved before this carried the XL's own mapping as bindings, which
+  then moved those parameters from any device; that part is now left to the
+  XL's mapping, and every other binding in them is another device's. An XL
+  encoder can be learned (it used to be stored under the number it sends in
+  relative mode and never answered); the XL's function buttons keep their
+  function while a learn waits, and the learn no longer ends when one is
+  pressed. The XL's knob light changes only for a control learned on the XL,
+  and clearing it gives the control its own colour back instead of switching
+  it off. Loading a sequence pattern no longer clears the learned bindings.
+- **A controller moving a parameter no longer takes locks inside the audio
+  processing.** A MIDI-learned control, the XL's encoders and the sequencer's
+  own step, pulse and mutation changes told the interface and the host about
+  each move from inside the audio processing, which takes locks and wakes the
+  interface there. That now happens on a thread of its own; the sound still
+  takes the change in the same audio block. Host automation in the plug-ins
+  keeps its own path.
+- **In the CLAP plug-in the host hears every change.** A parameter changed on
+  the interface or by a controller while the host was applying its own
+  automation could fail to reach the host; it now arrives.
+
+### Session log, presets, plug-in
+
+- **Closing and reopening the plug-in window no longer resets the sound.** A
+  session without a T5 render (only an LRO instrument, or knobs moved before the
+  first GENERATE) went back to Init each time its window opened. The window now
+  opens on the panel of the engine that is sounding and shows its instrument.
+
+- **While a session log replays, nothing else can load or save.** Snapshots from
+  the XL, cache takes from GENERATE or pressure, a Re-Prompt step, Export, the
+  preset name's menu and an open Library now wait like Init, Save and Library
+  did.
+
+- **Stop gives back everything that was there before Play:** the author's knob
+  settings, the panel's engine and the MIDI clock as well as the patch and the
+  instrument.
+
+- **A project or preset the host loads during a replay stays.** It ends the
+  replay; Stop used to put the old patch back over it.
+
+- **Session logs hold what was played.** Play and Stop of a replay leave no
+  events in a running recording, events at the same instant replay in the order
+  they were made, and a log begun after a preset load starts from the sound as
+  it stood at the first note, not as the preset was loaded.
+
+- **The preset name follows its file.** A failed Save As keeps the old name,
+  renaming the loaded preset renames it in the status bar, and deleting it
+  clears the name.
+
+- **A render of a Re-Prompt loop that has been switched off is dropped,** instead
+  of sounding under the restored prompts.
+
+- **The interface no longer freezes while an LRO instrument compiles,** and a
+  bake that a preset load has overtaken no longer writes into the LRO window.
+
+- **On Apple Silicon with an Intel Csound installed, the LRO checks its code with
+  its own Csound,** not with the other one, which knows different instruments.
+
+- **Linux: unloading the plug-in while the update check waits for an answer no
+  longer aborts the host.**
+
 ## 3.2.0 — shipped as v3.2.0-beta.0
 
 ### Sequencer

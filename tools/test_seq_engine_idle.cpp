@@ -69,6 +69,9 @@ void blocks(T5ynthProcessor& p, int n)
         juce::MidiBuffer midi;
         p.processBlock(buf, midi);
     }
+    // What the audio thread set reaches the raw values the checks read only once
+    // announced (src/ParamHandoff.h), which its own thread does in its own time.
+    p.announcePendingParamChanges();
 }
 
 /** Switches from (fromEngine, fromHarm) to (toEngine, toHarm), in deep idle

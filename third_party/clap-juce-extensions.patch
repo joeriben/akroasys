@@ -1,0 +1,67 @@
+diff --git a/src/wrapper/clap-juce-wrapper.cpp b/src/wrapper/clap-juce-wrapper.cpp
+index cc563ef..33bc457 100644
+--- a/src/wrapper/clap-juce-wrapper.cpp
++++ b/src/wrapper/clap-juce-wrapper.cpp
+@@ -540,6 +540,11 @@ class ClapJuceWrapper : public clap::helpers::Plugin<
+         unregisterExtantFDs();
+ #endif
+ #endif
++        // The processor goes first, while every member it can still call back
++        // into through this wrapper's listener is alive - as JUCE's AU wrapper
++        // does. Its own threads may be announcing a parameter change right up to
++        // the moment its destructor joins them.
++        processor.reset();
+     }
+ 
+     bool init() noexcept override
+@@ -756,7 +761,22 @@ class ClapJuceWrapper : public clap::helpers::Plugin<
+ #endif
+     }
+ 
+-    bool supressParameterChangeMessages{false};
++    // The thread applying a host parameter event right now, or null. The echo
++    // this guards against happens on that thread, inside the same call, so a
++    // change another thread announces meanwhile is not an echo. A thread ID and
++    // not a thread_local: the first touch of a thread_local on macOS allocates
++    // the thread's storage, and this is touched on the audio thread.
++    std::atomic<juce::Thread::ThreadID> supressParameterChangeMessages{nullptr};
++    struct SuppressParameterChangeMessagesHere
++    {
++        explicit SuppressParameterChangeMessagesHere(std::atomic<juce::Thread::ThreadID> &f)
++            : flag(f), previous(f.exchange(juce::Thread::getCurrentThreadId()))
++        {
++        }
++        ~SuppressParameterChangeMessagesHere() { flag.store(previous); }
++        std::atomic<juce::Thread::ThreadID> &flag;
++        juce::Thread::ThreadID previous;
++    };
+     void audioProcessorParameterChanged(juce::AudioProcessor *, int index, float newValue) override
+     {
+ #if 0 // PARAM_LISTENERS_ON_MAIN_THREAD
+@@ -775,7 +795,7 @@ class ClapJuceWrapper : public clap::helpers::Plugin<
+ 
+         // This change message came from an event that we've already handled.
+         // Let's return here to avoid creating a feedback loop!
+-        if (supressParameterChangeMessages)
++        if (supressParameterChangeMessages.load() == juce::Thread::getCurrentThreadId())
+             return;
+ 
+         auto id = clapIdFromParameterIndex(index);
+@@ -1524,7 +1544,7 @@ class ClapJuceWrapper : public clap::helpers::Plugin<
+         _host.requestCallback();
+ #else
+         {
+-            juce::ScopedValueSetter<bool> suppressCallbacks{supressParameterChangeMessages, true};
++            SuppressParameterChangeMessagesHere suppressCallbacks{supressParameterChangeMessages};
+             param.processorParam->sendValueChangedMessageToListeners(newValue);
+         }
+ #endif
+@@ -1534,7 +1554,7 @@ class ClapJuceWrapper : public clap::helpers::Plugin<
+     {
+ #if 0 // PARAM_LISTENERS_ON_MAIN_THREAD
+       // handle parameter change listener callbacks
+-        juce::ScopedValueSetter<bool> suppressCallbacks{supressParameterChangeMessages, true};
++        SuppressParameterChangeMessagesHere suppressCallbacks{supressParameterChangeMessages};
+         ParamListenerCall listenerCall{};
+         while (audioThreadParamListenerQ.pop(listenerCall))
+         {

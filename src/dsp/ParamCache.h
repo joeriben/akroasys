@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include <atomic>
 #include "BlockParams.h"
+#include "../ParamHandoff.h"
 
 /**
  * Audio-thread parameter pointer cache.
@@ -15,6 +16,11 @@
  * the processor constructor) and the audio-thread reads become a direct
  * `cache.foo->load()` against a member pointer. Bit-identical output to the
  * pre-cache code path; the only difference is no per-block hash lookup.
+ *
+ * Each entry is a ParamHandoff::Ref, read exactly like the atomic pointer it
+ * replaced (`cache.foo->load()`): APVTS's value, or - while the audio thread
+ * has set the parameter and ParamHandoff has not yet told its listeners - the
+ * parameter's own, newer one. See ParamHandoff.
  *
  * Maintenance: every APVTS parameter has its name listed in T5_PARAM_LIST
  * exactly once below. To add a new parameter, append one `X(name)` entry — the
@@ -117,34 +123,33 @@
 
 struct ParamCache
 {
-    #define T5_PARAM_FIELD(name) std::atomic<float>* name = nullptr;
+    #define T5_PARAM_FIELD(name) ParamHandoff::Ref name;
     T5_PARAM_LIST(T5_PARAM_FIELD)
     #undef T5_PARAM_FIELD
 
     /** The mod envelopes once more, but INDEXED — what the block-rate read
         loops over instead of writing ENV 2..5 out four times. These are the
-        SAME pointers as the named members above, not copies: APVTS owns exactly
-        one atomic per parameter for the plugin's lifetime. */
+        SAME parameters as the named members above, not copies. */
     struct ModEnvPtrs {
-        std::atomic<float>* attack        = nullptr;
-        std::atomic<float>* decay         = nullptr;
-        std::atomic<float>* sustain       = nullptr;
-        std::atomic<float>* release       = nullptr;
-        std::atomic<float>* amount        = nullptr;
-        std::atomic<float>* loop          = nullptr;
-        std::atomic<float>* target        = nullptr;
-        std::atomic<float>* attackCurve   = nullptr;
-        std::atomic<float>* decayCurve    = nullptr;
-        std::atomic<float>* releaseCurve  = nullptr;
-        std::atomic<float>* attackVelSens = nullptr;
-        std::atomic<float>* decayVelSens  = nullptr;
-        std::atomic<float>* releaseVelSens= nullptr;
+        ParamHandoff::Ref attack;
+        ParamHandoff::Ref decay;
+        ParamHandoff::Ref sustain;
+        ParamHandoff::Ref release;
+        ParamHandoff::Ref amount;
+        ParamHandoff::Ref loop;
+        ParamHandoff::Ref target;
+        ParamHandoff::Ref attackCurve;
+        ParamHandoff::Ref decayCurve;
+        ParamHandoff::Ref releaseCurve;
+        ParamHandoff::Ref attackVelSens;
+        ParamHandoff::Ref decayVelSens;
+        ParamHandoff::Ref releaseVelSens;
     };
     ModEnvPtrs modEnv[kNumModEnvs];
 
-    void init(juce::AudioProcessorValueTreeState& apvts)
+    void init(const ParamHandoff& h)
     {
-        #define T5_PARAM_INIT(name) name = apvts.getRawParameterValue(PID::name);
+        #define T5_PARAM_INIT(name) name = h.ref(PID::name);
         T5_PARAM_LIST(T5_PARAM_INIT)
         #undef T5_PARAM_INIT
 
@@ -152,19 +157,19 @@ struct ParamCache
         {
             const auto& id = PID::modEnv[i];
             auto& p = modEnv[i];
-            p.attack         = apvts.getRawParameterValue(id.attack);
-            p.decay          = apvts.getRawParameterValue(id.decay);
-            p.sustain        = apvts.getRawParameterValue(id.sustain);
-            p.release        = apvts.getRawParameterValue(id.release);
-            p.amount         = apvts.getRawParameterValue(id.amount);
-            p.loop           = apvts.getRawParameterValue(id.loop);
-            p.target         = apvts.getRawParameterValue(id.target);
-            p.attackCurve    = apvts.getRawParameterValue(id.attackCurve);
-            p.decayCurve     = apvts.getRawParameterValue(id.decayCurve);
-            p.releaseCurve   = apvts.getRawParameterValue(id.releaseCurve);
-            p.attackVelSens  = apvts.getRawParameterValue(id.attackVelSens);
-            p.decayVelSens   = apvts.getRawParameterValue(id.decayVelSens);
-            p.releaseVelSens = apvts.getRawParameterValue(id.releaseVelSens);
+            p.attack         = h.ref(id.attack);
+            p.decay          = h.ref(id.decay);
+            p.sustain        = h.ref(id.sustain);
+            p.release        = h.ref(id.release);
+            p.amount         = h.ref(id.amount);
+            p.loop           = h.ref(id.loop);
+            p.target         = h.ref(id.target);
+            p.attackCurve    = h.ref(id.attackCurve);
+            p.decayCurve     = h.ref(id.decayCurve);
+            p.releaseCurve   = h.ref(id.releaseCurve);
+            p.attackVelSens  = h.ref(id.attackVelSens);
+            p.decayVelSens   = h.ref(id.decayVelSens);
+            p.releaseVelSens = h.ref(id.releaseVelSens);
         }
     }
 };

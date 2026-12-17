@@ -690,7 +690,9 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
         if (learning)
             statusBar.setStatusText("MIDI Learn: touch a CC on your controller...");
         else if (boundCc >= 0)
-            statusBar.setStatusText("Assigned to CC " + juce::String(boundCc));
+            statusBar.setStatusText(juce::String((boundCc & static_cast<int>(T5ynthProcessor::kCcFromXl)) != 0
+                                                     ? "Assigned to XL CC " : "Assigned to CC ")
+                                    + juce::String(boundCc & 0xff));
         // cancelled / aborted: leave the current status text unchanged
     };
 
@@ -3297,6 +3299,9 @@ MainPanel::~MainPanel()
     processorRef.onReplayFinished = nullptr;   // captures `this`; processor outlives us
     processorRef.onReplayEndedByHostLoad = nullptr;
     processorRef.onMidiLearnStateChanged = nullptr;
+    // A learn armed here has no one left to show it; the next CC would bind silently.
+    if (processorRef.isMidiLearnActive())
+        processorRef.cancelMidiLearn();
     processorRef.onGenerateRequested = nullptr;
     processorRef.onSnapshotRequested = nullptr;
     processorRef.onCacheToggleRequested = nullptr;
@@ -3498,6 +3503,7 @@ MainPanel::MainSnapshot MainPanel::captureMainSnapshot()
     if (snapshot.sampleRate <= 0.0)
         snapshot.sampleRate = processorRef.getSampleRate() > 0.0 ? processorRef.getSampleRate() : 44100.0;
 
+    processorRef.announcePendingParamChanges();
     snapshot.parameters = processorRef.getValueTreeState().copyState();
     snapshot.promptA = promptPanel.getPromptA();
     snapshot.promptB = promptPanel.getPromptB();
@@ -3658,6 +3664,7 @@ MainPanel::LcoSnapshot MainPanel::captureLcoSnapshot()
     snapshot.paramsText  = processorRef.getCsoundParamsText();
     snapshot.authorModel = promptPanel.getLcoAuthorModel();
     snapshot.controls    = processorRef.getCsoundControls();
+    processorRef.announcePendingParamChanges();
     snapshot.parameters  = processorRef.getValueTreeState().copyState();
     // Prompt-only slots stay possible (nothing baked yet) — that was the whole
     // of the old behaviour and it is kept, not replaced. Neither prompt nor

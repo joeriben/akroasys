@@ -4517,7 +4517,7 @@ void caseUnclaimedCc6ReachesABinding()
     r.cc (5, 6, 10);              // channel 5 has no RPN selected: this completes nothing
     r.flush();
     pump (40);                    // the learn is finished by an AsyncUpdater
-    check (r.proc.findBoundCc (PID::ampAttack) == 6,
+    check (r.proc.findBoundCc (PID::ampAttack, false) == 6,
            "the learn bound CC6, so the byte reached the binding layer at all");
     r.cc (5, 6, 10);
     r.flush();

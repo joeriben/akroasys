@@ -83,6 +83,9 @@ void blocks(T5ynthProcessor& p, int n)
         juce::MidiBuffer midi;
         p.processBlock(buf, midi);
     }
+    // What the audio thread set reaches the raw values the checks read only once
+    // announced (src/ParamHandoff.h), which its own thread does in its own time.
+    p.announcePendingParamChanges();
 }
 
 /** One tick of the panel's 10 Hz timer: wait until it is due, then run the

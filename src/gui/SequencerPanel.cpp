@@ -1308,11 +1308,21 @@ void SequencerPanel::showHeaderOverflowMenu()
     });
 }
 
+// The step count from the parameter itself, not from getRawParameterValue():
+// the audio thread writes it with a step preset or an engine switch, and
+// APVTS's value follows only once ParamHandoff has announced the write. The
+// pattern counter (patternReplacedGen) is up before that, and a tick in between
+// would lay the new pattern out with the old number of columns.
+static int currentStepCount(juce::AudioProcessorValueTreeState& apvts)
+{
+    const auto* p = apvts.getParameter(PID::seqSteps);
+    return juce::roundToInt(p->convertFrom0to1(p->getValue()));
+}
+
 void SequencerPanel::syncStepCount()
 {
-    int steps = static_cast<int>(processorRef.getValueTreeState()
-                    .getRawParameterValue(PID::seqSteps)->load());
-    numVisibleSteps = juce::jlimit(2, MAX_COLS, steps);
+    numVisibleSteps = juce::jlimit(2, MAX_COLS,
+                                   currentStepCount(processorRef.getValueTreeState()));
 
     for (int i = 0; i < MAX_COLS; ++i)
         stepCols[static_cast<size_t>(i)]->setVisible(i < numVisibleSteps);
@@ -1549,8 +1559,7 @@ void SequencerPanel::timerCallback()
     // 100 ms — an idle-CPU regression.
     if (stepMode)
     {
-        const int steps = static_cast<int>(processorRef.getValueTreeState()
-                              .getRawParameterValue(PID::seqSteps)->load());
+        const int steps = currentStepCount(processorRef.getValueTreeState());
         if (juce::jlimit(2, MAX_COLS, steps) != numVisibleSteps)
             syncStepCount();
     }
