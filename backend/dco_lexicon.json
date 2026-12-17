@@ -1691,8 +1691,10 @@
     ],
     "wie": "über tools/lco_listening/singing_bowl_params/index.html, also über eine Seite mit sichtbarer und wählbarer Parameterkombination.",
     "hinweis": "Die Abnahme steht auf dem Code, wie er hier liegt. Zwischen der ersten Zusage und ihr wurde zweimal repariert: die Abhörseite lief mit 44100 statt der 176400 des Plugins, und der Anschlag feuerte nur beim Kompilieren der Orchestra. Beides ist behoben, BJ hat die Abnahme danach bestätigt.",
-    "version": "9e621e3ade551b2f",
-    "version_note": "Der Klang, den BJ abgenommen hat: Hash über `code`, `params` und `anchor_code`. Stimmt er nicht mehr, haelt lco_build_library.py den Eintrag zurueck und er verschwindet aus dem Panel, bis BJ die neue Fassung gehoert hat (tools/lco_approvals.py --restamp)."
+    "version": "a7ed543c64cefd69",
+    "version_note": "Der Klang, den BJ abgenommen hat: Hash über `code`, `params` und `anchor_code`. Stimmt er nicht mehr, haelt lco_build_library.py den Eintrag zurueck und er verschwindet aus dem Panel, bis BJ die neue Fassung gehoert hat (tools/lco_approvals.py --restamp).",
+    "version_bj": "ja, auf jeden Fall. V. 1.0",
+    "versionsnummer": "1.0"
    }
   },
   {
@@ -2500,7 +2502,10 @@
     ],
     "datum": "2026-08-05",
     "wie": "Über tools/lco_listening/clarinet_params/index.html -- neun Kombinationen der beiden Achsen bei 220 Hz, ein gemeinsamer Gain von +1.73 dB für den Satz, jede Achse an ihren deklarierten Ankern -- und gegen tools/lco_reference_out/clarinet/, das VOR der ersten Orchesterzeile auf Platte lag: vier SA3-Referenzen auf \"solo clarinet\" (Seeds 11/22/33/44) und der abgelöste FM-Eintrag als incumbent_fm__A2/A3/A4. Verfahren und Quelle vorab: zylindrischer Einrohrblatt-Wellenleiter, Cook ICMC 1992 in Smiths Formulierung, als `wgclar` von diesem Csound ausgeliefert.",
-    "hinweis": "Der Regler hieß bei der Abnahme `air`. BJs Befund im selben Atemzug -- \"Air ist nicht air, sondern oberton\" -- ist nachgemessen und trifft zu: über die Achse bewegt sich der inharmonische Anteil nur 0.15% -> 0.31%, während die HARMONISCHE Energie über 2 kHz von 2.96% auf 24.81% steigt. Er heißt deshalb seit derselben Sitzung `overtone`; kein Sample hat sich dabei geändert. OFFEN für v1.1: eine zugemischte Rauschschicht als echter Atem, von BJ im selben Satz erlaubt (\"das ist ein synth, also kann man rauschn zumischen lassen, auch im rezept\")."
+    "hinweis": "Der Regler hieß bei der Abnahme `air`. BJs Befund im selben Atemzug -- \"Air ist nicht air, sondern oberton\" -- ist nachgemessen und trifft zu: über die Achse bewegt sich der inharmonische Anteil nur 0.15% -> 0.31%, während die HARMONISCHE Energie über 2 kHz von 2.96% auf 24.81% steigt. Er heißt deshalb seit derselben Sitzung `overtone`; kein Sample hat sich dabei geändert. OFFEN für v1.1: eine zugemischte Rauschschicht als echter Atem, von BJ im selben Satz erlaubt (\"das ist ein synth, also kann man rauschn zumischen lassen, auch im rezept\").",
+    "version": "d3442047fab16e48",
+    "version_bj": "ja, auf jeden Fall. V. 1.0",
+    "versionsnummer": "1.0"
    },
    "params": {
     "overtone": {
