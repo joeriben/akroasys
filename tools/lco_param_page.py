@@ -314,12 +314,18 @@ def reachable(entry, name):
 # about MEASURING through a substitute decimator).
 OS = 4
 
+# In the plugin every voice has been running since it loaded and a note is an edge in
+# `ktrig`. Rendered without a lead-in there is no edge: a struck body (`; DECAY: SELF`)
+# is never struck and comes out silent, and a free-running LFO always starts at phase 0.
+# `M.render` trims the lead-in off again (`lco_measure.scaffold`).
+PREROLL = 0.5
+
 
 def render(body, dur, freq):
     rate = M.SR
     try:
         M.SR = int(rate * OS)
-        y, err = M.render(body, dur=dur, freq=freq)
+        y, err = M.render(body, dur=dur, freq=freq, preroll=PREROLL)
     finally:
         M.SR = rate
     if err:
