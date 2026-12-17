@@ -106,7 +106,9 @@ public:
     static juce::NormalisableRange<float> makeDurationRange(float maxSeconds);
 
     // Load generated audio into the engine
-    void loadGeneratedAudio(const juce::AudioBuffer<float>& buffer, double sampleRate);
+    /** cacheTake: which neural cache entry this sound is, -1 when it is none
+     *  (see getInferenceCacheLoadedIndex). */
+    void loadGeneratedAudio(const juce::AudioBuffer<float>& buffer, double sampleRate, int cacheTake = -1);
 
     /** A regenerate lands on the note the prompts name (GeneratedPitch).
      *  Message thread: begin at the request with the request's prompts,
@@ -238,6 +240,11 @@ public:
      *  inference - the only thing added is that the index is free, so movement
      *  through the cache runs in both time directions. */
     bool playInferenceCacheEntry(int index);
+    /** Which cache take is loaded into the instrument right now, -1 when the
+     *  loaded sound is not a take at all. See inferenceCacheLoadedIndex_'s own
+     *  comment for who writes it. The cache positions display is the reader. */
+    int getInferenceCacheLoadedIndex() const
+    { return inferenceCacheLoadedIndex_.load(std::memory_order_acquire); }
     bool isInferenceCacheActive() const { return inferenceCacheCapacity > 0; }
     bool isInferenceCacheFull() const { return inferenceCacheCapacity > 0
                                              && static_cast<int>(inferenceCacheEntries.size()) >= inferenceCacheCapacity; }
@@ -1216,6 +1223,79 @@ private:
      *  "already pointed there" and refuse to act when the finger came back to
      *  it. One voice, one position, one record of it. */
     std::array<int16_t, VoiceManager::MAX_VOICES> atVoicePosIdx_ {};
+    /** Per-voice "what is this voice playing", published for the cache
+     *  positions display (SynthPanel's 30 Hz GUI timer) without letting it
+     *  anywhere near atVoicePosIdx_ itself: that array is audio-thread-owned
+     *  and unprotected, so a GUI read racing the block that re-points it
+     *  would be undefined behaviour. One atomic word per voice instead - the
+     *  audio thread is the only writer (publishVoicePositions, called once
+     *  per block from processBlock), the GUI is the only reader, and the
+     *  whole state fits in a lock-free word so neither side ever blocks the
+     *  other.
+     *
+     *  Byte 0 (CURRENT): 0xFF the voice is not sounding, 0 the
+     *  instrument-wide master, 1..16 cache position index + 1 (so the
+     *  latched position - see voicePosLatched_ below, not the raw
+     *  atVoicePosIdx_ - is recoverable as byte-1). Byte 1 (PREVIOUS): the
+     *  same encoding, whatever CURRENT held before its last change - this is
+     *  what lets the display show "W7 -> W8" for the Regen XFade window
+     *  without itself keeping a history. Bytes 2-3 are unused and always 0. */
+    std::array<std::atomic<juce::uint32>, VoiceManager::MAX_VOICES> voicePosPublish_ {};
+    /** The audio thread's own mirror of each word above (the WHOLE word, not
+     *  just its low byte - PREVIOUS is read back out of this on the next
+     *  change, not tracked separately) - never read by the GUI, only compared
+     *  against on the next block so a re-publish (and the atomic store's
+     *  cache-line traffic) happens only on an actual change, not on every
+     *  block a voice happens to hold still. Audio thread only. */
+    std::array<juce::uint32, VoiceManager::MAX_VOICES> voicePosPublished_ {};
+    /** publishVoicePositions' own memory of "the last real cache position
+     *  this voice reached", latched ACROSS atVoicePosIdx_'s own resets -
+     *  audio thread only, not shared with atVoicePosIdx_'s own subsystem
+     *  (updateVoiceHandChanges / updateVoiceBarPositions) and not itself
+     *  published anywhere.
+     *
+     *  atVoicePosIdx_ resets to -1 on every hand change updateVoiceHandChanges
+     *  recognizes, and release is one of them: isKeyHeldVoice drops the
+     *  instant isReleasing() goes true, long before isActive() does, so the
+     *  reset fires on the very first block of every note's release tail and
+     *  keeps firing for the rest of it. Exactly correct for what THAT reset
+     *  protects (a released voice's old aftertouch reading must not look
+     *  "already there" to the next key) - and exactly wrong for this display,
+     *  because the releasing voice goes on sounding whatever it was last
+     *  actually pointed at for the rest of its amp tail: updateVoiceBarPositions
+     *  itself skips any voice whose key is not held, so nothing re-points it
+     *  either. Read raw, atVoicePosIdx_ would make every releasing voice read
+     *  as "master" the instant the key lifts, however long the release tail
+     *  runs and whatever take it is actually still fading out.
+     *
+     *  So this display keeps its own latch: refreshed from atVoicePosIdx_
+     *  whenever that is genuinely engaged (>= 0), left alone across a reset
+     *  that is not a fresh strike, and cleared to -1 on two events that ARE
+     *  real hand-backs rather than bookkeeping resets - a genuine (re)trigger
+     *  (see voicePosLastEpoch_ and publishVoicePositions) and the loss of the
+     *  voice's own master (forgetPositionIndices). */
+    std::array<int, VoiceManager::MAX_VOICES> voicePosLatched_ {};
+    /** The triggerEpoch publishVoicePositions last saw for each voice - its
+     *  own memory, separate from atVoiceEpoch_ (which belongs to
+     *  updateVoiceHandChanges and has already been advanced to the CURRENT
+     *  epoch by the time publishVoicePositions runs later in the same block,
+     *  so it cannot answer "did this change just now"). triggerEpoch is
+     *  written only at a genuine (re)trigger - every assignment site in
+     *  VoiceManager.cpp is commented "genuine fresh strike" or the poly
+     *  steal/mono legato equivalent - and never at note-off, which is what
+     *  makes "did it change since I last looked" the correct signal for
+     *  "discard the latch above", decoupled from isVoiceKeyHeld (which flips
+     *  on release too). Audio thread only. */
+    std::array<juce::uint64, VoiceManager::MAX_VOICES> voicePosLastEpoch_ {};
+    /** Refresh voicePosPublish_ from voicePosLatched_ (see its own comment for
+     *  why that and not atVoicePosIdx_ directly) and each voice's own
+     *  activity. Audio thread, once per block - see the call site in
+     *  processBlock right after updateAftertouchTraversal, which is where
+     *  atVoicePosIdx_ finishes changing for the block (that function has
+     *  early returns of its own, so publishing from inside it would often
+     *  publish a half-updated picture). No allocation, no locks, no
+     *  juce::String. */
+    void publishVoicePositions();
     /** WHICH BAR last moved this voice, and therefore owns where it points:
      *  0 nobody, 1 the cache bar. ONE claimant since Snap left the expression
      *  matrix, and the arbiter stays because it is what makes the shared record
@@ -1828,6 +1908,12 @@ private:
     double generatedSampleRate = 44100.0;
     int inferenceCacheCapacity = 0;
     int inferenceCachePlaybackIndex = 0;
+    // Which cache take is loaded into the instrument right now, -1 when the
+    // loaded sound is not a take at all (a preset's embedded audio, a snapshot,
+    // a render with the cache off). Written by loadGeneratedAudio from what its
+    // caller names, and cleared with the cache. Atomic because the cache
+    // positions display (SynthPanel's 30 Hz timer) polls it.
+    std::atomic<int> inferenceCacheLoadedIndex_ { -1 };
     std::vector<InferenceCacheEntry> inferenceCacheEntries;
     bool inferenceCacheIsOfflineTake = false;
     // The audio thread's only window onto the cache; see
@@ -2381,6 +2467,12 @@ public:
     // either (it can lazily create the properties file on first access).
     PipeInference::AuthorProviderConfig getLroAuthorProviderConfig();
 
+    // Which view the waveform card shows while the neural cache is full: the
+    // waveform, or the cache take each voice is playing. A view preference of this
+    // machine (settings file), not part of a preset. Message thread.
+    void setCachePositionsShown(bool shown);
+    bool getCachePositionsShown();
+
     // ── Event Log (.t5evt) — global (machine-wide) on/off, mirrors filterOsQuality ──
     void setEventLogEnabled(bool enabled);
     bool getEventLogEnabled() const;
@@ -2575,6 +2667,25 @@ public:
     // would cost: an install per audio block.
     std::function<void(int)> onCachePositionRequested;
     std::function<void(int)> onLroCachePositionRequested;
+
+    /** Byte-encoded CURRENT/PREVIOUS cache position for voice `v` - see
+     *  voicePosPublish_'s own comment for the encoding. Bounds-checked
+     *  because the cache positions display iterates a fixed v01..v16 while
+     *  the voice pool actually runs up to VoiceManager::MAX_VOICES (128, at
+     *  Voice Count 64/128 - see CachePositionsDisplay::kNumVoices's own
+     *  comment); the display today only ever queries 0..15, always in
+     *  range, so this fallback is unreached in practice. It backs off to
+     *  0xFFFFu ("both bytes silent") rather than 0 ("both bytes master")
+     *  precisely because it IS meant as a safe default for a query that
+     *  should not have been made, and "sounding, on the master" is not a
+     *  safe thing to claim about a voice nobody asked about. Lock-free, any
+     *  thread. */
+    juce::uint32 getVoicePositionPublish(int v) const
+    {
+        return (v >= 0 && v < VoiceManager::MAX_VOICES)
+            ? voicePosPublish_[static_cast<size_t>(v)].load(std::memory_order_acquire)
+            : 0xFFFFu;
+    }
 
     void startMidiLearn(const juce::String& paramId);
     void cancelMidiLearn();

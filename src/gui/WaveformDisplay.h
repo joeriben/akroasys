@@ -14,20 +14,24 @@ class WaveformDisplay : public juce::Component,
 {
 public:
     /**
-     * Small square button with a Material lock / lock_open icon inside a
-     * thin border. Sits inside the waveform rectangle, just above the
-     * P1/P2/P3 handle line. Click toggles the bound lock state.
+     * Small button with a word inside a thin border, accent-filled while on.
+     * The card's own LOCK sits inside the waveform rectangle, just above the
+     * P1/P2/P3 handle line; a click toggles the bound state. SynthPanel puts a
+     * second one, with its own word, into the card's header strip (the voices
+     * view of a full cache).
      */
     class LockButton : public juce::Component
     {
     public:
-        LockButton() { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
+        explicit LockButton(juce::String word = "LOCK") : word_(std::move(word))
+        { setMouseCursor(juce::MouseCursor::PointingHandCursor); }
         void setLocked(bool v) { if (locked_ != v) { locked_ = v; repaint(); } }
         bool isLocked() const { return locked_; }
         std::function<void(bool)> onToggled;
         void paint(juce::Graphics& g) override;
         void mouseDown(const juce::MouseEvent&) override;
     private:
+        juce::String word_;
         bool locked_ = false;
     };
 
@@ -73,6 +77,10 @@ public:
 
     /** Reserve pixels at the bottom for the bracket/scan line area. */
     void setBottomReserve(int px) { bottomReserve = px; repaint(); }
+
+    /** Keep pixels free at the right end of the header strip, for a control the
+     *  owner lays over it: the time readout moves left by that much. */
+    void setHeaderReserve(int px) { if (headerReserve != px) { headerReserve = px; repaint(); } }
 
     /** Set scan position target (0–1). Smoothing happens in tickScan(). */
     void setScanPosition(float pos) { scanTarget = pos; }
@@ -172,6 +180,7 @@ public:
     static constexpr float LABEL_HEIGHT  = 18.0f;
 private:
     int bottomReserve = 0;
+    int headerReserve = 0;
 
     juce::Rectangle<float> getWaveformArea() const;
     float fracToX(float frac) const;

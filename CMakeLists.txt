@@ -636,6 +636,7 @@ target_sources(T5ynth PRIVATE
     src/gui/AxesPanel.cpp
     src/gui/DimensionExplorer.cpp
     src/gui/WaveformDisplay.cpp
+    src/gui/CachePositionsDisplay.cpp
     src/gui/SetupWizard.cpp
     src/gui/MpeSettingsPage.cpp
     src/gui/StatusBar.cpp

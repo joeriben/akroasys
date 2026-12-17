@@ -4508,9 +4508,10 @@ void PromptPanel::triggerGeneration()
                     const auto& takeSeed = fitted.semitones != 0.0f ? result.audio : unmoved;
                     processor.setResynthSeedForNextLoad(
                         resynthSeedAfterFit(processor, result.audio, fitted.semitones, 0));
-                    self->stepOfflineTakeAfterCapture(
-                        processor.addInferenceCacheEntry(fitted.audio, result.sampleRate, takeSeed));
-                    processor.loadGeneratedAudio(fitted.audio, result.sampleRate);
+                    const bool kept = processor.addInferenceCacheEntry(fitted.audio, result.sampleRate, takeSeed);
+                    self->stepOfflineTakeAfterCapture(kept);
+                    processor.loadGeneratedAudio(fitted.audio, result.sampleRate,
+                                                 kept ? processor.getInferenceCacheFillCount() - 1 : -1);
                     // The sound in the engine is now a new, unsaved one — drop the
                     // loaded/last-saved preset identity so Save stops pre-filling
                     // that name and warning it will "Replace" a file this sound has
@@ -4710,9 +4711,10 @@ void PromptPanel::triggerDriftRegeneration(float effectiveAlpha,
                     // Offline take: this cache point is recorded, so the parameters
                     // move on to the next one — by one cadence interval, not by
                     // however long this render happened to take.
-                    self->stepOfflineTakeAfterCapture(
-                        processor.addInferenceCacheEntry(fitted.audio, result.sampleRate, takeSeed));
-                    processor.loadGeneratedAudio(newAudio, result.sampleRate);
+                    const bool kept = processor.addInferenceCacheEntry(fitted.audio, result.sampleRate, takeSeed);
+                    self->stepOfflineTakeAfterCapture(kept);
+                    processor.loadGeneratedAudio(newAudio, result.sampleRate,
+                                                 kept ? processor.getInferenceCacheFillCount() - 1 : -1);
                     // Reveal the loop prompt that just became wirksam in this generation.
                     if (self->pendingLoopPromptA_.isNotEmpty())
                     {

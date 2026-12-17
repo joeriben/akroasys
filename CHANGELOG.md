@@ -8,8 +8,11 @@ unbroken.
 
 ### Language-Resonant Oscillator
 
-None of the instruments and repairs below has been heard and approved yet;
-each entry is marked open in the library.
+The new and repaired instruments below are not approved yet; each entry is
+marked open in the library.
+
+- **The singing bowl and the clarinet are back in the panel,** both approved as
+  v1.0.
 
 - **Struck and circuit drums.** "Drum", "tom", "timpani", "taiko" and their
   German forms open `struck_drum`, a membrane struck once and left to ring:
@@ -168,6 +171,14 @@ each entry is marked open in the library.
 - **In the CLAP plug-in the host hears every change.** A parameter changed on
   the interface or by a controller while the host was applying its own
   automation could fail to reach the host; it now arrives.
+
+### Interface
+
+- **See which cached sound each voice plays.** While the neural cache is full,
+  the waveform card has a VOICES button. It shows the cached sounds one below
+  the other and sixteen voices with the one each is playing ("W7", or "W7 → W8"
+  while it crossfades). The same button brings back the waveform with its
+  markers, LOCK and scan. The choice is remembered on this computer.
 
 ### Session log, presets, plug-in
 

@@ -516,6 +516,23 @@ T5ynthProcessor::T5ynthProcessor()
     atVoiceCache_.engaged.fill(false);
     atVoicePosIdx_.fill(-1);
     atVoiceBarOwner_.fill(0);
+    // Same reasoning as atVoicePosIdx_ above: 0 is a real cache position, so
+    // "no position latched yet" has to be -1, not the array's own default.
+    voicePosLatched_.fill(-1);
+    // And the same reasoning again for the published words themselves: byte
+    // 0 means "sounding, on the master", so the zero-initialised default
+    // would tell a reader that has not yet seen a real processBlock (the
+    // editor opened before the audio device started, a Standalone with no
+    // working device, a preset with a full cache and no fresh generation)
+    // that every one of sixteen voices is confidently sounding the master.
+    // 0xFFFF - both bytes 0xFF - is the one word that means "nothing known
+    // yet" under this encoding. voicePosPublish_ holds atomics, which
+    // std::array::fill cannot touch, hence the loop; both start agreeing so
+    // publishVoicePositions' own change-gate does not immediately re-publish
+    // on the very first real block for a voice that is, in fact, still silent.
+    for (auto& word : voicePosPublish_)
+        word.store(0xFFFFu, std::memory_order_relaxed);
+    voicePosPublished_.fill(0xFFFFu);
 
     // Load the global (machine-wide) nonlinear-filter oversampling quality from
     // the settings store into the audio-thread atomic. Default index 1 = 2×.
@@ -701,6 +718,21 @@ PipeInference::AuthorProviderConfig T5ynthProcessor::getLroAuthorProviderConfig(
         config.apiKey   = s->getValue("lroAuthorApiKey", "");
     }
     return config;
+}
+
+void T5ynthProcessor::setCachePositionsShown(bool shown)
+{
+    if (auto* s = appProperties_.getUserSettings())
+    {
+        s->setValue("cachePositionsShown", shown);
+        s->saveIfNeeded();
+    }
+}
+
+bool T5ynthProcessor::getCachePositionsShown()
+{
+    auto* s = appProperties_.getUserSettings();
+    return s != nullptr && s->getBoolValue("cachePositionsShown", false);
 }
 
 void T5ynthProcessor::startUpdateCheckIfDue()
@@ -3420,6 +3452,11 @@ void T5ynthProcessor::releaseResources()
         masterSampler.reset();
         masterFreeze.reset();
         voiceManager.reset();
+        // No block follows that could publish the silence (publishVoicePositions).
+        for (auto& word : voicePosPublish_)
+            word.store(0xFFFFu, std::memory_order_release);
+        voicePosPublished_.fill(0xFFFFu);
+        voicePosLatched_.fill(-1);
     }
     {
         std::lock_guard<std::mutex> lock(samplerReprepareSourceMutex);
@@ -4781,6 +4818,13 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // The one target that moves the instrument rather than a voice. Resolved
     // here, once per block, from the same pressure the voices are reading.
     updateAftertouchTraversal(bp);
+    // ONCE per block, here rather than from inside updateAftertouchTraversal:
+    // that function returns early in most blocks (bar at rest, no key held, a
+    // cache generation mid-swap) before touching every voice, and publishing
+    // from inside it would broadcast a half-updated picture. atVoicePosIdx_
+    // has finished changing for this block by the time control reaches here.
+    // The cache positions display is the only reader.
+    publishVoicePositions();
 
     // Filter
     // filter_type: 0=Off, 1=LP, 2=HP, 3=BP → filterEnabled from type, DSP type is 0-based
@@ -8281,7 +8325,8 @@ juce::AudioBuffer<float> T5ynthProcessor::conditionGeneratedSource (const juce::
     return conditioned;
 }
 
-void T5ynthProcessor::loadGeneratedAudio(const juce::AudioBuffer<float>& audioBuffer, double sr)
+void T5ynthProcessor::loadGeneratedAudio(const juce::AudioBuffer<float>& audioBuffer, double sr,
+                                         int cacheTake)
 {
     samplerProcessorDebugLog("loadGeneratedAudio begin samples=" + juce::String(audioBuffer.getNumSamples())
                              + " sr=" + juce::String(sr, 2)
@@ -8301,7 +8346,11 @@ void T5ynthProcessor::loadGeneratedAudio(const juce::AudioBuffer<float>& audioBu
     // Store raw audio (unmodified) for preset embedding and re-apply on toggle
     const bool newSound = (&audioBuffer != &generatedAudioRaw);   // see generatedLoadSerial_
     if (newSound)
+    {
         generatedAudioRaw.makeCopyOf(audioBuffer);
+        // Not on a reload of the same sound (the HF button): it stays the take it was.
+        inferenceCacheLoadedIndex_.store(cacheTake, std::memory_order_release);
+    }
     // A Resynth seed set for another load is let go here, not kept until the
     // next one is set (it can be a whole take).
     if (newSound && resynthSeedSerial_ != generatedLoadSerial_.load(std::memory_order_acquire) + 1)
@@ -9456,6 +9505,13 @@ void T5ynthProcessor::clearInferenceCache()
     // Anything still on its way: a position posted into a cache that is being
     // emptied must not install into whatever fills it next.
     atCachePosReq_.store(0, std::memory_order_release);
+    // Whatever it named is gone with the entries themselves - loadGeneratedAudio
+    // is not necessarily what got here (a preset can restore a cache with
+    // hasAudio false, going through addInferenceCacheEntry alone), so this is
+    // the one place a clear is guaranteed to happen and the index has to
+    // agree with it rather than keep pointing at an entry that no longer
+    // exists.
+    inferenceCacheLoadedIndex_.store(-1, std::memory_order_release);
     // UNDER cacheEntriesMutex_, because this vector is no longer read only by
     // the thread that writes it: the per-note position builder reads it from
     // samplerReprepareThread (see serviceCachePositionEngines), and a clear
@@ -9529,7 +9585,7 @@ bool T5ynthProcessor::playInferenceCacheEntry(int index)
     if (entry.resynthSeed.getNumSamples() > 0)
         seed.makeCopyOf(entry.resynthSeed);
     setResynthSeedForNextLoad(std::move(seed));
-    loadGeneratedAudio(entry.audio, entry.sampleRate);
+    loadGeneratedAudio(entry.audio, entry.sampleRate, index);
     return true;
 }
 
@@ -9809,10 +9865,9 @@ void T5ynthProcessor::rearmVoiceBar(VoiceBarState& st)
 
 void T5ynthProcessor::forgetPositionIndices(int lo, int hiExclusive)
 {
-    // Audio thread; it owns this record. RANGED, because a cache being replaced
-    // is not an event on the four Snap slots - a finger mid-slide across them
-    // must not lose its travel because the neural cache regenerated underneath
-    // it, and the other way round.
+    // Audio thread; it owns this record. RANGED because the caller names the
+    // positions that were actually refilled - a voice pointing outside that
+    // range must not lose its travel for an event that was not about it.
     for (int i = 0; i < VoiceManager::MAX_VOICES; ++i)
     {
         const size_t vi = static_cast<size_t>(i);
@@ -9822,6 +9877,14 @@ void T5ynthProcessor::forgetPositionIndices(int lo, int hiExclusive)
             atVoiceBarOwner_[vi] = 0;
             voiceManager.clearVoiceEngineMasters(i);
         }
+        // The cache positions display's latch (voicePosLatched_) goes with the
+        // voice's own master, not with the guard above: a released, pedalled or
+        // sequencer voice has atVoicePosIdx_ pinned at -1, so the guard never
+        // sees it, yet a fresh sound re-points it too (clearAllVoiceEngineMasters,
+        // which runs before the revoke that leads here). A voice that still has
+        // a master of its own still plays that position, and keeps its latch.
+        if (voiceManager.voiceSamplerMaster(i) == nullptr)
+            voicePosLatched_[vi] = -1;
     }
 }
 
@@ -10263,6 +10326,65 @@ void T5ynthProcessor::updateAftertouchTraversal(const BlockParams& bp)
         }
     }
 
+}
+
+void T5ynthProcessor::publishVoicePositions()
+{
+    // Audio thread, once per block, right after updateAftertouchTraversal has
+    // finished changing atVoicePosIdx_ for every voice this block - see the
+    // call site in processBlock. Cheap by design: MAX_VOICES iterations of a
+    // handful of loads and, only on an actual change, one atomic store - no
+    // allocation, no lock, no juce::String - so running it every block,
+    // whether or not the cache positions display is even visible, is not
+    // worth gating.
+    for (int i = 0; i < VoiceManager::MAX_VOICES; ++i)
+    {
+        const size_t vi = static_cast<size_t>(i);
+
+        // Latch update first - see voicePosLatched_'s own comment for why
+        // atVoicePosIdx_ cannot be read directly below. A changed triggerEpoch
+        // is a genuine (re)trigger, never a release, so that and only that
+        // clears the latch; a really-engaged position refreshes it; anything
+        // else (atVoicePosIdx_ reset by a release, a pedal/sostenuto hold, a
+        // hand-off) leaves it exactly where the still-sounding voice is. Two
+        // separate ifs, not if/else-if: on the rare block where a retrigger
+        // and a same-block re-engagement both land, the retrigger clearing
+        // first and the engaged check running second means the fresh
+        // position wins rather than waiting one extra (inaudible, ~1 block)
+        // tick to be picked up.
+        const juce::uint64 epoch = voiceManager.getVoice(i).triggerEpoch;
+        const bool struck = epoch != voicePosLastEpoch_[vi];
+        if (struck)
+        {
+            voicePosLastEpoch_[vi] = epoch;
+            voicePosLatched_[vi]   = -1;
+        }
+        if (atVoicePosIdx_[vi] >= 0)
+        {
+            voicePosLatched_[vi] = atVoicePosIdx_[vi];
+        }
+
+        // isActive() stays true through a voice's whole release tail - it is
+        // only cleared once the envelope holding the level AND every envelope
+        // still modulating something outside the voice have both finished
+        // (SynthVoice::renderBlock) - the same query hasActiveVoices() and
+        // getActiveVoiceCount() use elsewhere to mean "this voice is
+        // producing sound". A releasing note therefore goes on showing which
+        // take it is playing (the latch above) rather than blanking, or
+        // falling back to "master", the instant the key lifts.
+        const juce::uint32 cur = voiceManager.getVoice(i).isActive()
+            ? (voicePosLatched_[vi] < 0 ? 0u : static_cast<juce::uint32>(voicePosLatched_[vi]) + 1u)
+            : 0xFFu;
+        const juce::uint32 previousCur = voicePosPublished_[vi] & 0xFFu;
+        if (cur != previousCur)
+        {
+            // A strike starts the new sound, it does not fade over from the note
+            // this voice held before: nothing to draw an arrow from.
+            const juce::uint32 word = cur | ((struck ? 0xFFu : previousCur) << 8);
+            voicePosPublished_[vi] = word;
+            voicePosPublish_[vi].store(word, std::memory_order_release);
+        }
+    }
 }
 
 // ── The LRO's cache ─────────────────────────────────────────────────────────

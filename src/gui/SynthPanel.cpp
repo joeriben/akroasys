@@ -459,6 +459,11 @@ void SynthPanel::initDrift(DriftSection& drift, const juce::String& name,
 SynthPanel::SynthPanel(T5ynthProcessor& processor)
     : processorRef(processor)
 {
+    // 0 is itself a legal published word (master, was master), so the array
+    // needs an out-of-band sentinel rather than its zero default - see the
+    // member comment in the header.
+    lastVoiceWord_.fill(kVoiceWordSentinel);
+
     auto& apvts = processor.getValueTreeState();
 
     // ── Engine mode ──
@@ -546,6 +551,19 @@ SynthPanel::SynthPanel(T5ynthProcessor& processor)
     }
 
     addAndMakeVisible(waveformDisplay);
+    // addChildComponent, NOT addAndMakeVisible: a JUCE component defaults to
+    // invisible until setVisible(true), and this one's visibility is entirely
+    // state-driven (reconcileWaveformDisplayMode, called from updateVisibility
+    // later in this constructor) - starting it visible here would show an
+    // empty positions grid over the waveform for the moment between this line
+    // and that reconcile, however briefly.
+    addChildComponent(cachePositions);
+    addChildComponent(cachePositionsButton);   // after both views: it lies over either
+    cachePositionsButton.setLocked(processorRef.getCachePositionsShown());
+    cachePositionsButton.onToggled = [this](bool shown) {
+        processorRef.setCachePositionsShown(shown);
+        reconcileWaveformDisplayMode();
+    };
 
     // Wire bracket handles: both engines use the same P2/P3 loop semantics.
     waveformDisplay.onLoopRegionChanged = [this](float start, float end) {
@@ -1579,6 +1597,169 @@ void SynthPanel::timerCallback()
     if (drift2.depthRow) drift2.depthRow->tickGhost();
     if (drift3.depthRow) drift3.depthRow->tickGhost();
     waveformDisplay.tickScan();
+
+    // ── Cache positions display ──────────────────────────────────────────────
+    // Cache fullness can flip in either direction (CACHE OFF, a depth change,
+    // a clear, a preset load with no fresh generation of its own) with no
+    // waveform or wavetable-frame event of its own to ride
+    // reconcileWaveformDisplayMode() in on - so that has to be re-run on
+    // every cache-generation change, unconditionally, BEFORE asking whether
+    // the card is even visible below; visibility is exactly what this
+    // decides. Without this a cache emptied while the card was showing left
+    // it showing an empty grid forever, with waveformDisplay never coming
+    // back until an unrelated event happened to reconcile the two.
+    if (const unsigned fullnessGen = processorRef.getInferenceCacheGeneration();
+        ! cacheFullnessGenValid_ || fullnessGen != lastCacheFullnessGen_)
+    {
+        cacheFullnessGenValid_ = true;
+        lastCacheFullnessGen_ = fullnessGen;
+        reconcileWaveformDisplayMode();
+    }
+
+    // Everything below translates processor state into calls on a component
+    // whose own contract (CachePositionsDisplay.h) is to never read the
+    // processor itself - this timer is the only translator, and none of it is
+    // worth doing while the card is not even showing.
+    if (cachePositions.isVisible())
+    {
+        if (! cachePositionsWasVisible_)
+        {
+            // Just appeared - hidden→visible, or the very first tick. Any
+            // crossfade state accumulated while hidden (or never touched)
+            // describes a transition nobody is about to see: left alone, a
+            // mid-flight countdown would either freeze its arrow on screen
+            // indefinitely (nothing decrements it while hidden) or, worse,
+            // every voice whose word moved while hidden would arm a fresh
+            // arrow below for a transition that happened long ago. Reset to
+            // exactly the construction-time state so the loop below hard-
+            // sets every voice's CURRENT position with no animation, same as
+            // the very first tick ever does.
+            lastVoiceWord_.fill(kVoiceWordSentinel);
+            voiceCrossfadeCountdown_.fill(0);
+        }
+        cachePositionsWasVisible_ = true;
+
+        // The strips only need rebuilding when the cache's CONTENT changed -
+        // the generation, not the entry count, is the signal that cannot be
+        // stepped over (see getInferenceCacheGeneration's own comment on the
+        // processor: a preset load can empty and refill the cache to the same
+        // depth inside one message-thread call, and watching the count alone
+        // would miss it).
+        if (const unsigned gen = processorRef.getInferenceCacheGeneration();
+            ! cacheGenValid_ || gen != lastCacheGenSeen_)
+        {
+            cacheGenValid_ = true;
+            lastCacheGenSeen_ = gen;
+
+            const auto& entries = processorRef.getInferenceCacheEntries();
+            std::vector<std::vector<float>> strips;
+            strips.reserve(entries.size());
+            for (const auto& entry : entries)
+            {
+                // Peak-decimate channel 0 to ~150 min/max pairs, the same
+                // bucket-boundary math the new-waveform peak downsample above
+                // uses, but keeping BOTH extremes per bucket (not just the
+                // larger-magnitude one) since the strip draws a filled
+                // envelope, not a single-value polyline.
+                std::vector<float> pairs;
+                const int numSamples = entry.audio.getNumSamples();
+                if (numSamples > 0 && entry.audio.getNumChannels() > 0)
+                {
+                    const float* src = entry.audio.getReadPointer(0);
+                    const int buckets = juce::jmin(150, numSamples);
+                    pairs.reserve(static_cast<size_t>(buckets) * 2);
+                    for (int b = 0; b < buckets; ++b)
+                    {
+                        const int start = static_cast<int>((static_cast<juce::int64>(b) * numSamples) / buckets);
+                        const int end = juce::jmax(start + 1,
+                            static_cast<int>((static_cast<juce::int64>(b + 1) * numSamples) / buckets));
+                        float mn = src[start], mx = src[start];
+                        for (int s = start; s < end; ++s)
+                        {
+                            mn = juce::jmin(mn, src[s]);
+                            mx = juce::jmax(mx, src[s]);
+                        }
+                        pairs.push_back(mn);
+                        pairs.push_back(mx);
+                    }
+                }
+                strips.push_back(std::move(pairs));
+            }
+            cachePositions.setPositions(strips);
+        }
+
+        if (const int loaded = processorRef.getInferenceCacheLoadedIndex();
+            loaded != lastMasterIndexSeen_)
+        {
+            lastMasterIndexSeen_ = loaded;
+            cachePositions.setMasterIndex(loaded);
+        }
+
+        // Decrement-and-expire runs BEFORE the new-word scan below, not after:
+        // a voice whose word changes this tick gets a freshly armed countdown
+        // in the second loop, and running the decrement first means that
+        // fresh countdown is untouched until NEXT tick. Reversed, a minimum
+        // (1-tick) countdown would be armed and expired inside the same pass
+        // - the arrow would never actually reach paint() for the shortest
+        // Regen XFade settings.
+        for (int v = 0; v < CachePositionsDisplay::kNumVoices; ++v)
+        {
+            const size_t vi = static_cast<size_t>(v);
+            int& countdown = voiceCrossfadeCountdown_[vi];
+            if (countdown <= 0)
+                continue;
+            if (--countdown == 0)
+            {
+                const juce::uint32 word = lastVoiceWord_[vi];
+                cachePositions.setVoiceState(v,
+                    static_cast<int>(word & 0xFFu),
+                    static_cast<int>((word >> 8) & 0xFFu),
+                    false);
+            }
+        }
+
+        // The live Regen XFade, in ticks at this timer's own 30 Hz - how long
+        // a re-pointed voice's crossfade arrow stays on screen. Read fresh
+        // every tick (one atomic float load), which matters for whatever
+        // countdown gets ARMED this tick below - an already-counting-down
+        // voice is not rescaled mid-flight, so dragging the slider changes
+        // the next transition's arrow duration, not one already on screen.
+        const float xfadeMs = processorRef.getValueTreeState()
+                                  .getRawParameterValue(PID::driftCrossfade)->load();
+        const int xfadeTicks = juce::jmax(1, juce::roundToInt(xfadeMs * 0.001f * 30.0f));
+
+        for (int v = 0; v < CachePositionsDisplay::kNumVoices; ++v)
+        {
+            const size_t vi = static_cast<size_t>(v);
+            const juce::uint32 word = processorRef.getVoicePositionPublish(v);
+            if (word == lastVoiceWord_[vi])
+                continue;
+            const juce::uint32 prevWord = lastVoiceWord_[vi];
+            lastVoiceWord_[vi] = word;
+            const int cur  = static_cast<int>(word & 0xFFu);
+            const int prev = static_cast<int>((word >> 8) & 0xFFu);
+            // A crossfade arrow needs a real prior position or master to fade
+            // FROM (not silence) AND a real current position or master to
+            // fade TO (not silence) - a note simply ending is not a Regen
+            // re-point, it is the voice going away, and codeFor's own
+            // cur==0xFF check already draws that as a plain "-" with no
+            // arrow, so animating it too would only arm a countdown nobody
+            // needed. And the very first word this panel ever sees for a
+            // voice (construction, or just having become visible again
+            // above) has to land instantly rather than arm a fade for a
+            // transition nobody just watched happen (prevWord still holds
+            // the sentinel there, never a byte the processor could have
+            // published).
+            const bool crossfading = prevWord != kVoiceWordSentinel
+                                   && prev != 0xFF && cur != 0xFF && prev != cur;
+            voiceCrossfadeCountdown_[vi] = crossfading ? xfadeTicks : 0;
+            cachePositions.setVoiceState(v, cur, prev, crossfading);
+        }
+    }
+    else
+    {
+        cachePositionsWasVisible_ = false;
+    }
 }
 
 // Reconcile the engine-window waveform display with the engine state: show the
@@ -1697,6 +1878,17 @@ void SynthPanel::layoutLroKnobs()
     }
 }
 
+// The VOICES button's width in the waveform card's header strip.
+static constexpr int kCachePositionsButtonW = 44;
+
+void SynthPanel::layoutWaveformCard(juce::Rectangle<int> block)
+{
+    waveformDisplay.setBounds(block);
+    cachePositions.setBounds(block);
+    cachePositionsButton.setBounds(block.removeFromTop(CachePositionsDisplay::kHeaderHeight)
+                                        .removeFromRight(kCachePositionsButtonW).reduced(0, 1));
+}
+
 void SynthPanel::reconcileWaveformDisplayMode()
 {
     // Fan for EVERY wavetable (DCO/LCO or neural), gated on "wavetable mode AND a
@@ -1717,14 +1909,25 @@ void SynthPanel::reconcileWaveformDisplayMode()
     // widget underneath still holds the last sampler buffer and its markers: a
     // click on the LRO card would drag P1/P2/P3 and move a loop nobody can see.
     waveformDisplay.setInert(isCsoundEngine);
+    // With a full neural cache the card has a second view, which take each voice
+    // is playing - never in the LRO, which has no neural cache to show. The
+    // VOICES button chooses; the waveform view keeps P1/P2/P3, the lock and the
+    // fan's scan drag within reach.
+    const bool offerPositions = ! isCsoundEngine && processorRef.isInferenceCacheFull();
+    const bool showPositions  = offerPositions && cachePositionsButton.isLocked();
+    cachePositionsButton.setVisible(offerPositions);
+    waveformDisplay.setHeaderReserve(offerPositions ? kCachePositionsButtonW + 6 : 0);
+    cachePositions.setVisible(showPositions);
     // HIDDEN, not merely masked, because the mask cannot stay above it. The
     // instrument's sliders are children of this panel, so they paint BETWEEN
     // paint() and paintOverChildren(): a mask drawn over the children to blank
     // this widget blanks the sliders with it, which is what it did — twelve rows
     // laid out, painted, and painted out again, leaving the captions over an
     // empty grid. So the widget goes away and the card's ground is drawn in
-    // paint(), under the rows.
-    waveformDisplay.setVisible(! isCsoundEngine);
+    // paint(), under the rows. The cache positions display now competes for
+    // the same reason: two components painting the same rectangle would show
+    // whichever one paints later.
+    waveformDisplay.setVisible(! isCsoundEngine && ! showPositions);
     waveformDisplay.setRegionLabel(showWtTable        ? "Wavetable"
                                  : processorRef.isWavetableMode() ? "Extraction region"
                                  : processorRef.isFreezeMode()    ? "Granular position"
@@ -3497,7 +3700,7 @@ void SynthPanel::resized()
 
         waveformDisplay.setBottomReserve(scanLineH);
         waveformDisplay.setScanVisible(true);
-        waveformDisplay.setBounds(waveformBlock);
+        layoutWaveformCard(waveformBlock);
 
         // Hide the scanRow slider (APVTS still connected), scan is drawn by WaveformDisplay
         scanRow->setBounds(-1000, -1000, 10, 10);
@@ -3586,7 +3789,8 @@ void SynthPanel::resized()
         int handleLineH = waveformReserveH;
         waveformDisplay.setBottomReserve(handleLineH);
         waveformDisplay.setScanVisible(false);
-        waveformDisplay.setBounds(area.removeFromTop(waveH + handleLineH + gap + rowH));
+        auto waveformBlock = area.removeFromTop(waveH + handleLineH + gap + rowH);
+        layoutWaveformCard(waveformBlock);
 
         area.removeFromTop(gap);
         engineCardBottom = waveformDisplay.getBottom();
@@ -3598,7 +3802,8 @@ void SynthPanel::resized()
         int handleLineH = waveformReserveH;
         waveformDisplay.setBottomReserve(handleLineH);
         waveformDisplay.setScanVisible(false);
-        waveformDisplay.setBounds(area.removeFromTop(waveH + handleLineH));
+        auto waveformBlock = area.removeFromTop(waveH + handleLineH);
+        layoutWaveformCard(waveformBlock);
         area.removeFromTop(gap);  // spacing to controls
 
         // [→][↻][⇄] [Opt] Xfade[========] ................... [HF][Norm]

@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include "WaveformDisplay.h"
+#include "CachePositionsDisplay.h"
 #include "GuiHelpers.h"
 #include "AftertouchBar.h"
 #include "ExprSourceSwitch.h"
@@ -61,6 +62,55 @@ private:
     juce::TextButton freezeBtn { "Granular" };
     juce::ComboBox engineModeHidden;
     WaveformDisplay waveformDisplay;
+    // The waveform card's other view, in the same bounds: a live readout of
+    // which cache take each voice is playing. Offered while the neural inference
+    // cache is full, shown while the VOICES button is on
+    // (reconcileWaveformDisplayMode).
+    CachePositionsDisplay cachePositions;
+    // In the card's header strip, over both views; there only while the cache is
+    // full. A view preference of this machine, not of a patch
+    // (T5ynthProcessor::getCachePositionsShown).
+    WaveformDisplay::LockButton cachePositionsButton { "VOICES" };
+    void layoutWaveformCard(juce::Rectangle<int> block);
+    // ── Cache positions display bookkeeping (all message-thread, 30 Hz) ──────
+    // Separate from lastCacheGenSeen_ below on purpose: THAT one is consumed
+    // only while the card is already visible (fine - the strip rebuild it
+    // gates is only needed once the card is showing). This one has to be
+    // consumed every tick regardless of visibility, because it is what
+    // notices a cache-fullness FLIP in the first place - CACHE OFF, a depth
+    // change, a clear, a preset load with no fresh generation of its own -
+    // none of which raises the waveform/wavetable-frame flags
+    // reconcileWaveformDisplayMode() otherwise rides in on. Two independent
+    // readers of the one counter, each with its own "have I seen this
+    // generation" bookkeeping - the standard pattern for that.
+    unsigned lastCacheFullnessGen_ = 0;
+    bool cacheFullnessGenValid_ = false;
+    // Whether the strips need rebuilding: cheaper than re-decimating sixteen
+    // cache entries every tick, and the generation - not the entry count -
+    // is the only signal that cannot be stepped over (see
+    // getInferenceCacheGeneration's own comment on the processor).
+    unsigned lastCacheGenSeen_ = 0;
+    bool cacheGenValid_ = false;
+    // Sentinel outside getInferenceCacheLoadedIndex()'s real range (-1..15),
+    // so the first tick after construction always calls setMasterIndex once
+    // rather than relying on it happening to already agree with the
+    // display's own -1 default.
+    int lastMasterIndexSeen_ = -999;
+    // Whether the card was visible on the PREVIOUS tick - so a hidden→visible
+    // transition can be told apart from an ordinary tick. Crossfade state
+    // accumulated while hidden (or stale from long before that) describes a
+    // transition nobody is about to see; see the reset at the top of the
+    // visibility block in timerCallback().
+    bool cachePositionsWasVisible_ = false;
+    // Per-voice record of the last published word seen (see
+    // T5ynthProcessor::voicePosPublish_'s encoding) and how many ticks are
+    // left in that voice's crossfade-arrow display. lastVoiceWord_ is filled
+    // with a sentinel no real word can hold in the constructor below, NOT
+    // zero-initialised - 0 is itself a legal word (master, was master) and
+    // would make the very first tick believe nothing has changed.
+    static constexpr juce::uint32 kVoiceWordSentinel = 0xFFFFFFFFu;
+    std::array<juce::uint32, CachePositionsDisplay::kNumVoices> lastVoiceWord_;
+    std::array<int, CachePositionsDisplay::kNumVoices> voiceCrossfadeCountdown_ {};
     // LRO (Csound): the "PROMPT ORCHESTRA" mask painted over the (otherwise
     // stale) waveform card also names the curated instruments from
     // lco_library.json, so the card reads as the library the coding LLM

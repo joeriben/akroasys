@@ -15,7 +15,7 @@ void WaveformDisplay::LockButton::paint(juce::Graphics& g)
 
     g.setColour(locked_ ? juce::Colours::white : kDim);
     g.setFont(juce::FontOptions(std::min(b.getWidth(), b.getHeight()) * 0.55f));
-    g.drawText("LOCK", b, juce::Justification::centred);
+    g.drawText(word_, b, juce::Justification::centred);
 }
 
 void WaveformDisplay::LockButton::mouseDown(const juce::MouseEvent&)
@@ -115,7 +115,8 @@ void WaveformDisplay::paint(juce::Graphics& g)
                                  + juce::String::fromUTF8("s \xe2\x80\x93 ")
                                  + juce::String(tEnd, 3) + "s";
             g.setColour(kAccent);
-            g.drawText(timeStr, labelArea, juce::Justification::centredRight);
+            g.drawText(timeStr, labelArea.withTrimmedRight(static_cast<float>(headerReserve)),
+                       juce::Justification::centredRight);
         }
     }
 
