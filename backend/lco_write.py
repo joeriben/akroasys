@@ -582,6 +582,13 @@ AVAILABLE IN SCOPE
          kslope 1.0 (leaning in) .. 2.5 (a light bow), kplace 0.10 .. 0.20 of the string
          from the bridge, kcut the string's loss cutoff in Hz (~1400 dark .. ~8000 wire).
          Raw string, no body — `bowed_string` shows the body and the bow arm that go on it
+  t5pluck the head's plucked string, Karplus-Strong as `wgpluck2` builds it, with the
+         pitch read all the time: `astr t5pluck kfreq, ktrig, kpick, krefl` — ktrig is in
+         scope too, the host changes it at every note-on, and that change is the pluck
+         (no `reinit`, no label). Glide, bend and vibrato move it while it rings.
+         kpick 0.25 .. 0.35 where along the string it is heard, krefl 0.70 (rings on) ..
+         0.85 (short and dry). It dies by itself and no envelope holds it up.
+         Raw string — `plucked_wire` shows the body
   sr kr ksmps                      Csound's own globals, usable in an expression —
          `min(sr * 0.45, 20000)` is how the library keeps a rising landmark inside
          the band. Cap it at 20000 as well as at the rate: the plugin may run Csound
@@ -2319,6 +2326,214 @@ opcode t5bow, a, kkkkk
 endop
 """
 
+# The head's plucked string. `wgpluck2` is the plucked string this Csound ships, and the
+# one `plucked_wire` stood on until 2026-12-20. Its frequency is an i-rate argument, so a
+# body could only strike it again with `reinit` and read the key there, and nothing on
+# the pitch bus reached a note that was already ringing. BJ, 2026-12-19: „anscheinend
+# funktioniert der pitch LFO nicht mit dem LRO: Pitch ändert sich nur bei
+# Neuanschlägen". This is the same model at orchestra level with its length at k-rate.
+#
+# METHOD  Karplus-Strong with the Jaffe-Smith extensions (Karplus & Strong, "Digital
+#         Synthesis of Plucked-String and Drum Timbres", and Jaffe & Smith, "Extensions
+#         of the Karplus-Strong Plucked-String Algorithm", both CMJ 7(2), 1983) in the
+#         form `wgpluck2` gives them (`Opcodes/repluck.c`, ffitch 1996, Lazzarini 1998):
+#         an ideal string released from a triangular displacement (J. O. Smith, PASP,
+#         "The Ideal Plucked String"), the nut reflecting with -1, the bridge with -1
+#         through the one-pole `state = state * p + x * (1 - p)`, heard as the
+#         displacement at one point along it. `wgpluck2`'s two rails are folded into ONE
+#         delay line a whole period long -- both ends are linear, so the fold is exact --
+#         and the pickup is two taps on it, the wave on its way to the nut and on its way
+#         back.
+# WHAT IS DIFFERENT FROM `wgpluck2`, and nothing else is:
+#   length  k-rate. kfreq is read every control period and the line's length follows it
+#           through a 4 ms slew, so glide, bend, vibrato and the pitch LFO reach a note
+#           that is ringing. A new note sets the length at once.
+#   tuning  the loop is one period less the bridge's phase delay at the played
+#           fundamental, computed from its pole (atan2(p sin w, 1 - p cos w) / w, the
+#           form `t5bow` uses). `wgpluck2` truncates its rails to whole samples and
+#           leaves the bridge's delay in the loop: at 176400 it is 9 cents flat at
+#           440 Hz, 26 at 880 and 63 at 1760, and at 44100 it is 63 cents flat at 440.
+#   rate    `wgpluck2` runs a rail shorter than 512 samples s = ceil(512 / floor(sr / f))
+#           times per sample and rescales its pole to 1 - (1 - refl) / s, so the same
+#           refl is a lossier bridge at a lower rate or a higher note: 440 Hz falls 20 dB
+#           in 2.3 s at the plugin's default 4x and in 0.18 s at 1x. Here the bridge
+#           takes per trip round the loop what `wgpluck2`'s takes at 176400, at every
+#           engine rate: a one-pole's loss at the string's partials goes with
+#           p / (1 - p)^2 times the squared frequency per step, so the pole that makes
+#           p / (1 - p)^2 equal to `wgpluck2`'s r' / (1 - r')^2 / s^2 at 176400, scaled
+#           by (176400 / sr)^2, is solved for in closed form. The steps of s are kept
+#           (at 344.5 Hz, 689 Hz ...): they are the model's, and the ring lengths the
+#           library states were measured with them.
+#   strike  no `reinit`, and nothing is written into the line. A new note is the change
+#           of `ktrig`, which the host counts up at every note-on. From then on the
+#           samples written since the strike are counted, and each of the three taps
+#           knows, sample by sample, how long after the strike the sample it reads was
+#           written. Whatever lies before the strike is not read: there the tap takes
+#           the released shape from the table `giT5pluck`, laid out at the length the
+#           wire was plucked at. `deltap3` interpolates over four samples, one before
+#           and two after its point, so a tap goes over to the line in two steps: on
+#           two samples (`deltapi`) while only those are the new note's, on four one
+#           sample later. The bridge's own state is cancelled in the strike's first
+#           sample. So nothing of the note before reaches the new one, whatever the
+#           pitch does in the meantime: a tap that a falling pitch moves back past the
+#           strike reads the shape again. 58 ms after the strike no tap can reach that
+#           far (the longest wire is 55 ms) and the string is on its own.
+#           The table is a `ftgen` in the head and not a `ftgenonce` in the opcode:
+#           `ftgenonce` comes from a plugin module, and a head that needs one does not
+#           compile where the modules do not load -- every orchestra, not this body's.
+#           The first control period counts as a strike too: the wire is plucked as it
+#           is built, at whatever kfreq is then, which is what `wgpluck2` does at init
+#           (there at 20 Hz, kfreq being 0 at i-time). It is not a nicety. The engine's
+#           level reference (CsoundEngine::prepare) writes trig before the first control
+#           period and never changes it again for the voice it measures, so a wire at
+#           rest until `ktrig` moves is silence there, the orchestra is left untrimmed,
+#           and the string plays 7.5 dB under the one it replaces (measured with
+#           tools/audition_lro_level_match.cpp: trim 1.000 against 2.328). Plucked at
+#           the build it is heard there. The engine holds the voice it measures at
+#           110 Hz through a second of warm-up and then at the 220 Hz reference, so
+#           what is measured is a string plucked at 110 Hz and moved up an octave a
+#           second later: trim 2.63 at 1x, 2x and 4x, and a note struck at 220 Hz
+#           then plays at -12.4 dB rms at each, 0.4 dB under the engine's target.
+#           The old body's trim (2.33) was taken from its 20 Hz build-time pluck, and
+#           its struck note played at -26.6, -16.7 and -13.2 dB at 1x, 2x and 4x.
+# BLOCKS  Csound closes a delay-line loop once per k-cycle, so the loop runs in a
+#         sub-block of four samples at 44100, a power of two because the local ksmps
+#         must divide the global 64 (4 at 44100 and 48000, 8 from 88200 to 132300, 16
+#         from 160000 to 200000): 0.06-0.10 ms. The feedback tap reads the line directly, so the
+#         loop can be no shorter than a sub-block plus two samples -- the note is right
+#         up to about 6.7 kHz at 44100 and 8.2 kHz at 176400 and flat above. The two
+#         pickup taps read one sub-block further back, so what is heard is the wire
+#         one sub-block ago (0.09 ms), from the strike's own sample on, and it costs
+#         the loop nothing. Inside a sub-block the two lengths run sample by sample
+#         from the last one's to this one's.
+# MEASURED 2026-12-20 through this head, against the body on `wgpluck2` at 176400
+#         (`tools/lco_ab_plucked_follow.py --measure` reprints pitch, ring and colour):
+#   pitch   the opcode alone is within 0.1 cent of the played note from 55 to 880 Hz
+#           at refl 0.70, 0.78 and 0.85, and at 1760 Hz 0.04, 0.12 and 0.51 cents
+#           flat; at 0.78 it is 0.5 flat at 2500 Hz, 1.5 at 3520, 4.5 at 5000. A mode
+#           that dies within a few periods meets the bridge's pole at p / r, r its
+#           own decay per sample, and is flat by that. A 5.5 Hz vibrato of
+#           50 cents arrives as -50.2 .. +49.7 (`wgpluck2`: -0.4 .. +1.4), a bend of
+#           200 cents over one second within 0.7 cents all the way.
+#   ring    seconds to fall 20 dB, on a 5 ms grid, `wgpluck2` | this: 440 Hz
+#           4.415 | 4.335 at refl 0.70, 2.300 | 2.255 at 0.78, 1.050 | 1.035 at 0.85;
+#           880 Hz 0.540 | 0.515, 0.290 | 0.280, 0.140 | 0.135; 220 Hz at 0.78
+#           20.25 | 20.28.
+#   colour  partials 2..6 of a 220 Hz note within 0.7 dB at pick 0.25, 0.31, 0.33 and
+#           0.35, within 2.2 dB in the notches below -60 dB; peak within 0.01 dB.
+#   rate    ten rates from 44100 to 200000: rms within 0.03 dB, tuning 0.00 cents, the
+#           fundamental's decay -8.61 dB/s at every one (`wgpluck2` at 176400: -8.48).
+#   strike  a note struck over a ringing one is, from its first sample, the same
+#           samples as that note struck on a wire at rest (difference exactly 0 at
+#           44100, 48000, 96000 and 176400), and the same whatever the note before
+#           was; so is one whose pitch falls 0.5, 2, 12 or 24 semitones within its
+#           first 5 to 30 ms.
+#   cost    one voice with the head: 0.4 % of a core at 44100 and 0.8 % at 176400,
+#           where `wgpluck2` takes 0.2 % and 0.4 %.
+_PLUCK_UDO = r"""
+giT5pluck ftgen 0, 0, 8193, -7, 0, 1024, 0.5, 3072, 0, 3072, -0.5, 1024, 0
+opcode t5pluck, a, kkkk
+  kfreq, ktrig, kpick, krefl xin
+  iouter = ksmps
+  iB     = int(sr / 44100 + 0.5)                       ; sub-block: four samples at 44100 and as long
+  iB     = (iB >= 8 ? 32 : (iB >= 4 ? 16 : (iB >= 2 ? 8 : 4)))   ; at every rate, a power of two
+  iB     = (iB > iouter ? iouter : iB)
+  setksmps iB
+  iN     = iouter / iB                                 ; sub-blocks per control period of the caller
+  islew  = 1 - exp(-iB / (0.004 * sr))
+  im     = 176400 / sr
+  iend   = 0.058 * sr                                  ; after this many samples no tap reaches back past a pluck
+  aramp  init 0                                        ; 0, 1/iB .. (iB-1)/iB across the sub-block, and
+  afirst init 0                                        ;   1 on its first sample: written once, then left
+  kn     init 0
+  kmade  init 0
+  km     init iend                                     ; samples since the pluck, at the sub-block's first one
+  kseen  init -1                                       ; the note this wire was last plucked for; -1 = never
+  klast  init 0                                        ; the bridge's last output sample
+  kdl    init 0
+  kdl0   init 1                                        ; the loop's length when it was plucked
+  kta    init 2
+  kpluck init 0
+  if kmade == 0 then
+    kj     = 0
+    while kj < iB do
+           vaset kj / iB, kj, aramp
+      kj   = kj + 1
+    od
+           vaset 1, 0, afirst
+    kmade  = 1
+  endif
+  if kn == 0 then                                      ; the caller's values are new once per control period
+    kf     limit kfreq, 20, 12000
+    krf    limit krefl, 0.05, 0.98
+    ks     = ceil(512 / int(176400 / kf))              ; wgpluck2 at 176400 runs a rail shorter than 512 samples
+    krs    = 1 - (1 - krf) / ks                        ;   ks times per sample, with its bridge rescaled to this
+    kc     = krs / ((1 - krs) * (1 - krs) * (ks * im) * (ks * im))   ; what that bridge takes per trip, at this engine's rate
+    kp     = (2 * kc + 1 - sqrt(4 * kc + 1)) / (2 * kc)              ; and the pole that takes the same: p / (1 - p)^2 = kc
+    kb0    = 1 - kp
+    ka1    = -kp
+    kw0    = 2 * $M_PI * kf / sr                       ; the fundamental, radians per sample
+    kdlT   = sr / kf - taninv2(kp * sin(kw0), 1 - kp * cos(kw0)) / kw0   ; one period less the bridge's phase delay
+    kdlT   limit kdlT, iB + 2, 0.055 * sr
+    khalf  limit kpick * 0.5, 0.01, 0.49               ; bridge -> pickup, as a share of the loop
+    if ktrig != kseen then                             ; a new note -- or the first pass, which plucks the
+      kseen  = ktrig                                   ;   wire as it is built, as `wgpluck2` is: it is
+      kdl    = kdlT                                    ;   its length at once
+      kdl0   = kdlT
+      km     = 0
+      kpluck = 1
+    endif
+  endif
+  kn     = (kn + 1) % iN
+  kdlp   = kdl                                         ; across the sub-block the lengths run from the
+  ktap   = kta                                         ;   last one's to this one's, sample by sample
+  kdl    = kdl + (kdlT - kdl) * islew                  ; the length follows the pitch, never jumps
+  kta    limit khalf * kdl, 2, kdl - 2
+  if kpluck == 1 then                                  ; but a pluck's are there at once
+    kdlp   = kdl
+    ktap   = kta
+  endif
+  aw     = aramp + 1 / iB
+  adl    = kdlp + (kdl - kdlp) * aw                    ; bridge -> nut -> bridge, in samples
+  ata    = ktap + (kta - ktap) * aw                    ; bridge -> pickup
+  abuf   delayr 0.06
+  atD    deltap3 adl / sr                              ; back at the bridge: nut and bridge both invert
+  atA    deltap3 (ata + iB) / sr                       ; at the pickup, on its way to the nut
+  atB    deltap3 (adl - ata + iB) / sr                 ; at the pickup, on its way back
+  if km < iend then                                    ; while a tap can still reach back past the pluck:
+    am     = km + aramp * iB                           ; samples since the pluck
+    axD    = am - adl                                  ; and how long after it each tap is reading
+    axA    = am - ata - iB
+    axB    = am - adl + ata - iB
+    alD    deltapi adl / sr                            ; the same three taps on two samples instead of four
+    alA    deltapi (ata + iB) / sr
+    alB    deltapi (adl - ata + iB) / sr
+    kinv   = 1 / kdl0
+    avD    tablei axD * kinv, giT5pluck, 1, 0, 1       ; before the pluck the line is taken to hold the released
+    avA    tablei axA * kinv, giT5pluck, 1, 0, 1       ;   shape, laid out at the length it was plucked at and
+    avB    tablei axB * kinv, giT5pluck, 1, 0, 1       ;   negated as the nut returns it
+    ag1    limit axD * 1000000, 0, 1                   ; a tap reads the line once every sample it needs was
+    ag3    limit (axD - 1) * 1000000, 0, 1             ;   written after the pluck: two of them one sample
+    atD    = atD * ag3 + alD * (ag1 - ag3) - avD * (1 - ag1)   ; in, all four a sample later
+    ag1    limit axA * 1000000, 0, 1
+    ag3    limit (axA - 1) * 1000000, 0, 1
+    atA    = atA * ag3 + alA * (ag1 - ag3) - avA * (1 - ag1)
+    ag1    limit axB * 1000000, 0, 1
+    ag3    limit (axB - 1) * 1000000, 0, 1
+    atB    = atB * ag3 + alB * (ag1 - ag3) - avB * (1 - ag1)
+    afb    = atD - afirst * (kpluck * klast * kp / (1 - kp))   ; a pluck starts the bridge from rest
+    km     = km + iB
+  else                                                 ; after that the wire is on its own
+    afb    = atD
+  endif
+  as     biquad afb, kb0, 0, 0, 1, ka1, 0              ; the bridge: state = state*p + x*(1-p)
+         delayw as
+  klast  vaget iB - 1, as
+  kpluck = 0
+  xout   atA - atB                                     ; the wire's displacement at the pickup
+endop
+"""
+
 _HEAD = (
     "<CsoundSynthesizer>\n<CsOptions>\n-n -d\n</CsOptions>\n<CsInstruments>\n"
     "sr = %SR%\n"
@@ -2369,7 +2584,7 @@ _HEAD = (
     "40, 70, 80, 70, 40, 60, 80, 90, 80, 90, 100, 100, 120, 100, 100, 120, 130, 130, 120, 120, 120, 135, 140, 120, 120, "
     "50, 70, 80, 60, 50, 60, 80, 90, 80, 100, 170, 100, 120, 120, 120, 180, 130, 130, 150, 150, 200, 135, 140, 200, 200, "
     "50, 40, 80, 60, 60, 60, 80, 90, 100, 90, 170, 100, 120, 120, 100, 180, 120, 130, 150, 120, 200, 120, 140, 200, 120\n"
-    + _BOW_UDO +
+    + _BOW_UDO + _PLUCK_UDO +
     # Starting values for the player's mix/octave knobs. The three `oscNvol`
     # channels ARE driven from the plugin — processBlock writes them every
     # block from the panel's layer levels, alongside the twelve knob channels —
