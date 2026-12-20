@@ -1,0 +1,83 @@
+<!doctype html><meta charset=utf-8><title>plucked_wire — Parameterkombination</title>
+<style>
+:root{color-scheme:light dark}
+body{font:15px/1.55 system-ui,sans-serif;margin:0 24px 90px;max-width:940px}
+h1{font-size:21px;margin:18px 0 2px}
+h2{font-size:15px;margin:30px 0 8px;border-top:2px solid #8884;padding-top:12px}
+#bar{position:sticky;top:0;background:Canvas;padding:12px 0 10px;z-index:20;
+border-bottom:2px solid #8886}
+#combo{font:600 16px ui-monospace,monospace;margin-bottom:8px}
+#player{width:100%;height:36px}
+.note{border:1px solid #8884;border-radius:7px;padding:10px 13px;font-size:13px;
+margin:12px 0;background:#8881}
+.axis{margin:16px 0}
+.axis .name{font:600 14px ui-monospace,monospace;margin-bottom:2px}
+.axis .desc{font-size:12.5px;opacity:.75;margin-bottom:7px}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.opt{cursor:pointer;border:1px solid #8886;border-radius:7px;padding:8px 12px;
+background:#8881;text-align:left;font:14px system-ui;min-width:150px}
+.opt:hover{background:#8883}
+.opt[aria-pressed=true]{background:#f9a825;border-color:#f57f17;color:#000}
+.opt b{display:block;font-size:14px}
+.opt small{display:block;font-size:11.5px;opacity:.8;margin-top:3px;max-width:230px}
+.opt code{font-size:11px;opacity:.7}
+table{border-collapse:collapse;font-size:13px;margin-top:8px}
+th,td{border:1px solid #8886;padding:5px 9px;text-align:right}
+td:first-child,th:first-child{text-align:left}
+code{background:#8882;padding:1px 4px;border-radius:3px}
+</style>
+<div id='bar'>
+  <div id='combo'>—</div>
+  <audio id='player' controls preload='none'></audio>
+</div>
+
+<h1>plucked_wire — Parameterkombination</h1>
+<div class='note'>a wire under tension, plucked once and then left alone: the note is made by the pluck and nothing feeds it afterwards, so it rings and dies the way a real wire does -- long and singing at the bottom of the keyboard, a short bright tick at the top. This is NOT `string`, which is a comb resonator fed the whole time so that a held note stands; it is the other thing, an actual travelling wave in a wire, and it fades by itself. Karplus-Strong with the Jaffe-Smith extensions (David A. Jaffe and Julius O. Smith, &#x27;Extensions of the Karplus-Strong Plucked-String Algorithm&#x27;, Computer Music Journal 7(2), 1983), in the form Csound&#x27;s `wgpluck2` gives them: a wire released from a triangular shape, a one-pole reflection filter standing in for the bridge, the sound taken at one point along the wire. Since 2026-12-20 it is run by the head&#x27;s `t5pluck` and no longer by `wgpluck2` itself, because `wgpluck2`…</div>
+
+<div class='note'><b>Wie zu lesen.</b> Jede Achse unten steht auf ihren im Eintrag
+<i>deklarierten</i> Ankern. Oben steht immer die vollst&auml;ndige Kombination, die gerade
+klingt &mdash; nichts ist f&uuml;r dich ausgew&auml;hlt worden, was du nicht siehst.
+<b>Ein einziger Pegelfaktor f&uuml;r den ganzen Satz</b> (+3.16&nbsp;dB), keine
+Normalisierung pro Datei. Dieser Eintrag erkl&auml;rt in seinem eigenen Code, dass <code>pick</code> die Lautst&auml;rke bewegen (<code>; LOUDNESS:</code>), und das ist der Klang, nicht ein Fehler. Note 220&nbsp;Hz, 12&nbsp;s lang. Lang, weil manche K&ouml;rper hier auf Perioden von rund 20&nbsp;Sekunden wandern (<code>analog_osc</code>s <code>age</code> mit 0,043&nbsp;Hz) und ein kurzer Reiz eine solche Achse gar nicht zeigt.
+<b>Gerendert bei 176400&nbsp;Hz und auf 44100&nbsp;Hz heruntergesetzt</b>, weil das
+Instrument es so tut: die Engine übersetzt den Csound-Text bei Hostrate&nbsp;&times;&nbsp;4
+und dezimiert jede Stimme zurück. Bei blossen 44100&nbsp;Hz zu rendern legt eine
+Faltung über den Klang, die im Instrument nicht vorkommt. Das Filter hier ist ein
+Kaiser-Polyphasen-FIR, nicht der 63-Takt-Halbband-FIR der Engine &mdash; nah genug, um
+nicht das Filter statt des Körpers zu hören, aber nicht dasselbe.</div>
+
+<div class='axis'><div class='name'>refl &nbsp;[0.7 … 0.85]&nbsp; Vorgabe 0.78</div><div class='desc'>how long the wire rings on after the pluck. Low is the long one: at 0.70 a note below about 300 Hz simply does not stop inside the note, and 440 Hz takes 4.3 s to fall 20 dB; at 0.85 that same 440 Hz is down in 1.04 s and 880 Hz in 0.14 s. So the axis runs from a wire left ringing to a short dry pluck, and it shortens much faster the high…</div><div class='opts'><button class='opt' data-axis='refl' data-val='ringing' aria-pressed='false'><b>ringing</b><code>refl = 0.7</code><small>left to ring: below 300 Hz it never stops inside the note</small></button><button class='opt' data-axis='refl' data-val='plucked' aria-pressed='false'><b>plucked</b><code>refl = 0.78</code><small>an ordinary pluck, ringing but clearly dying</small></button><button class='opt' data-axis='refl' data-val='dry' aria-pressed='false'><b>dry</b><code>refl = 0.85</code><small>short and dry, and already a few cents flat</small></button></div></div><div class='axis'><div class='name'>pick &nbsp;[0.25 … 0.35]&nbsp; Vorgabe 0.31</div><div class='desc'>where along the wire the sound is picked up, as a fraction of its length. A harmonic with a node at that point is cancelled, so the axis runs wiry (near the end, all harmonics present and the second only 7 dB down at the attack) through hollow (0.33, where the third harmonic falls into a 69 dB hole) to round. It is a TIMBRE axis that also…</div><div class='opts'><button class='opt' data-axis='pick' data-val='wiry' aria-pressed='false'><b>wiry</b><code>pick = 0.25</code><small>near the end of the wire: spiky, all harmonics, hard attack</small></button><button class='opt' data-axis='pick' data-val='hollow' aria-pressed='false'><b>hollow</b><code>pick = 0.33</code><small>the third harmonic cancelled -- reedy, a little nasal</small></button><button class='opt' data-axis='pick' data-val='round' aria-pressed='false'><b>round</b><code>pick = 0.35</code><small>smoother and softer-edged, the last point that still moves at every refl</small></button></div></div>
+
+
+
+<h2>Was im Kreuz steht</h2>
+<div class='note'>9 Kombinationen aus 2 Achsen, jede an ihren Ankern.
+Gerendert direkt gegen das Csound-Ger&uuml;st, aus dem Eintrag im Lexikon &mdash; also
+genau der Code, den das schreibende Modell zu sehen bekommt.</div>
+<table><tr><th>refl</th><th>pick</th><th>dBrms</th><th>Peak</th><th>Schwerpunkt Hz</th></tr><tr><td>ringing</td><td>wiry</td><td>-13.59</td><td>0.611</td><td>299</td></tr><tr><td>ringing</td><td>hollow</td><td>-12.06</td><td>0.619</td><td>272</td></tr><tr><td>ringing</td><td>round</td><td>-11.80</td><td>0.605</td><td>270</td></tr><tr><td>plucked</td><td>wiry</td><td>-15.84</td><td>0.587</td><td>275</td></tr><tr><td>plucked</td><td>hollow</td><td>-14.27</td><td>0.608</td><td>257</td></tr><tr><td>plucked</td><td>round</td><td>-14.00</td><td>0.598</td><td>255</td></tr><tr><td>dry</td><td>wiry</td><td>-19.76</td><td>0.550</td><td>247</td></tr><tr><td>dry</td><td>hollow</td><td>-18.18</td><td>0.584</td><td>239</td></tr><tr><td>dry</td><td>round</td><td>-17.90</td><td>0.580</td><td>237</td></tr></table>
+
+<script>
+var STATE={"refl": "ringing", "pick": "wiry"}, DUR=12.0;
+var P=document.getElementById('player'), C=document.getElementById('combo');
+function name(){ return AXES.map(function(a){return STATE[a];}).join('__'); }
+var AXES=["refl", "pick"];
+var LABEL={"refl": {"ringing": "ringing (0.7)", "plucked": "plucked (0.78)", "dry": "dry (0.85)"}, "pick": {"wiry": "wiry (0.25)", "hollow": "hollow (0.33)", "round": "round (0.35)"}};
+function refresh(auto){
+  if(!AXES.length){ C.textContent='— keine kreuzbare Achse: alles einzeln, unten —'; return; }
+  C.textContent = AXES.map(function(a){return a+' = '+LABEL[a][STATE[a]];}).join('   |   ');
+  var f='clips/'+name()+'.wav';
+  if(P.src.indexOf(f)<0){ P.src=f; if(auto) P.play(); }
+  // the paired buttons carry no axis, so they must be skipped: STATE[undefined] ===
+  // b.dataset.val would be undefined === undefined, and all of them would read as
+  // selected at once.
+  document.querySelectorAll('.opt:not([data-paired])').forEach(function(b){
+    b.setAttribute('aria-pressed', STATE[b.dataset.axis]===b.dataset.val ? 'true':'false');
+  });
+}
+document.addEventListener('click',function(e){
+  var b=e.target.closest('.opt'); if(!b) return;
+  if(b.dataset.paired){ P.src=b.dataset.src; P.play(); C.textContent=b.dataset.label; return; }
+  STATE[b.dataset.axis]=b.dataset.val; refresh(true);
+});
+refresh(false);
+</script>
