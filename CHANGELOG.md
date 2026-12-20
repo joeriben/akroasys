@@ -67,6 +67,17 @@ marked open in the library.
   lead to it. `sub_sine` is a phase-locked octave under the note whose level
   no longer depends on when the note starts.
 
+- **The plucked string follows the pitch while it rings.** Glide, pitch bend,
+  vibrato and a pitch LFO now move a `plucked_wire` note that is already
+  sounding; before, the string read its pitch once per pluck, so a held note
+  stood still and each new note landed wherever the LFO happened to be. The
+  string plays the note you press at the default Refl, where it was 9 cents
+  flat at A4, 26 at A5 and 63 at A6; the detuning along Refl is kept as the
+  same interval around that. It rings equally long at every oversampling
+  setting, where at 1x an A4 used to be gone within a fifth of a second. A
+  session or preset keeps the string it was saved with; the new one comes with
+  a new prompt.
+
 - **A wavefolder.** "Wavefolder", "west coast", "buchla", "folded sine" open
   `wavefolder`, a sine through the five folding cells of the Buchla 259 timbre
   circuit. Fold is not a brightness knob: round at 1, brightest near 5 and
