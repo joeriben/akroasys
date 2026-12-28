@@ -217,6 +217,9 @@ jobs:
           MACOS_NOTARY_API_KEY_ID: ${{ secrets.MACOS_NOTARY_API_KEY_ID }}
           MACOS_NOTARY_API_ISSUER: ${{ secrets.MACOS_NOTARY_API_ISSUER }}
         run: |
+          # Every build is signed, only a version tag is submitted to Apple:
+          # build_pkg.sh notarizes as soon as it is given credentials.
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then unset ${!MACOS_NOTARY_@}; fi
           chmod +x installer/macos/build_pkg.sh
           installer/macos/build_pkg.sh \
             --app   build/T5ynth_artefacts/Release/Standalone/akroasys.app \

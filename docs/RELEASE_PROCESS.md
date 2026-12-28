@@ -215,8 +215,9 @@ Every job:
 
 ### Required macOS signing secrets in GitHub Actions
 
-The workflow stays unsigned when these secrets are absent. To produce a
-shipping macOS installer, add all of the following:
+The workflow stays unsigned when these secrets are absent. With them, every
+build is signed, and only a build of a `v*` tag is submitted to Apple. To
+produce a shipping macOS installer, add all of the following:
 
 - `MACOS_APP_CERT_P12_BASE64`
 - `MACOS_APP_CERT_P12_PASSWORD`
