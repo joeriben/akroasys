@@ -128,8 +128,12 @@ def scaffold(body, dur=4.0, freq=220.0, glide=None, preroll=0.0):
       this harness scores `i 1 0 <dur> 1` — the instance BEGINS at the note
 
     So at preroll=0 every piece of state that is not note-relative starts fresh at
-    note-on, which in the plugin it never does. Two classes of body are measured
-    wrongly, and both were shipped that way:
+    note-on, which in the plugin it never does. Three classes of body are measured
+    wrongly, and the first two were shipped that way:
+
+    - `t5pluck`. The pluck a wire gets when it is built is the engine's level
+      reference: it is held and never dies. Without a preroll there is no other
+      pluck, so the string rings for ever whatever its body says.
 
     - `balance`. Its RMS denominator starts at zero, so a body whose source builds
       from silence gets an enormous gain for the first milliseconds. `string` reads

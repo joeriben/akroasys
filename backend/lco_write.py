@@ -583,11 +583,13 @@ AVAILABLE IN SCOPE
          from the bridge, kcut the string's loss cutoff in Hz (~1400 dark .. ~8000 wire).
          Raw string, no body — `bowed_string` shows the body and the bow arm that go on it
   t5pluck the head's plucked string, Karplus-Strong as `wgpluck2` builds it, with the
-         pitch read all the time: `astr t5pluck kfreq, ktrig, kpick, krefl` — ktrig is in
-         scope too, the host changes it at every note-on, and that change is the pluck
-         (no `reinit`, no label). Glide, bend and vibrato move it while it rings.
-         kpick 0.25 .. 0.35 where along the string it is heard, krefl 0.70 (rings on) ..
-         0.85 (short and dry). It dies by itself and no envelope holds it up.
+         pitch read all the time: `astr t5pluck kfreq, ktrig, kpick, krefl, kpoint, kloss`
+         — ktrig is in scope too, the host changes it at every note-on, and that change is
+         the pluck (no `reinit`, no label). Glide, bend and vibrato move it while it rings.
+         kpick 0.05 (thin) .. 0.50 (hollow, no even harmonics) where along the string it is
+         heard, krefl 0.55 (rings on) .. 0.85 (dull), kpoint 0.25 (the open wire) .. 0.03
+         (heard at the bridge, bright), kloss 0 .. 100 dB per second taken by a hand on the
+         string. It dies by itself and no envelope holds it up.
          Raw string — `plucked_wire` shows the body
   sr kr ksmps                      Csound's own globals, usable in an expression —
          `min(sr * 0.45, 20000)` is how the library keeps a rising landmark inside
@@ -2364,12 +2366,41 @@ endop
 #           by (176400 / sr)^2, is solved for in closed form. The steps of s are kept
 #           (at 344.5 Hz, 689 Hz ...): they are the model's, and the ring lengths the
 #           library states were measured with them.
+#   hand    a second loss, the same for every partial, taken once per trip round the
+#           loop: 10^(-kloss / (20 f)) for kloss dB per second. It is Jaffe & Smith's
+#           decay shortening, in the form J. O. Smith gives it in "Making Virtual
+#           Electric Guitars and Associated Effects Using Faust" (CCRMA), "One-Zero
+#           String Damping Filter": rho = 0.001^(1 / (f t60)). The bridge alone cannot
+#           make a low note short -- a low-pass takes next to nothing out of a low
+#           fundamental -- and this can, at every pitch and without touching the tuning.
+#   point   the pluck point is an argument, read at each pluck, where `wgpluck2` fixes it
+#           at init. At 0.25, what is left out means, the wire is the one that shipped.
+#           Released right at its end (0.03) and heard at x it has the partials
+#           sin(n pi x) / n, which are those of the FORCE ON THE BRIDGE of a wire plucked
+#           at x: linear elements commute (PASP, "Equivalent Forms").
+#   level   every pluck starts at the same rms, wherever the wire is released (p) and
+#           heard (x). Before anything is lost the displacement at x is a trapezoid,
+#           (1 - x) / (1 - p) for x - p of the half period, down by 1 / (1 - p) over 2p of
+#           it, -x / (1 - p) for the rest, and its mean square is
+#           (x (1 - x) - p / 3) / (1 - p)^2 for x >= p; exchanging x and p gives the other
+#           side. The output is divided by its root, relative to p 0.25 and x 0.31. The
+#           PEAK moves with it: a wave heard near the end of the wire is spiky, one heard
+#           in the middle is not. So the second half of the engine's own level law applies
+#           too (CsoundEngine::prepare: the rms on -12 dB, unless that would put the peak
+#           over -1 dB): the released shape is (1 - x) / (1 - p) high there, x / p for
+#           x < p, and sqrt(0.2321185) * 10^(11 / 20) = 1.7094 is the height that lands on
+#           -1 dB when the rms of the default lands on -12. It binds only at the spiky
+#           corner, by 2.8 dB at x 0.05 and p 0.03 and not from x 0.10 on; without it that
+#           corner ran 0.4 to 2 s into the engine's limiter at every pluck. Derived for a wire that has lost nothing yet. A lossy
+#           bridge no longer cancels what arrives there, so at x 0.05 on the open wire a
+#           note is louder than the same note at 0.31, over its first three periods by
+#           0.6 dB at 220 Hz, 1.1 at 440, 1.9 at 880 and 3.2 at 1760.
 #   strike  no `reinit`, and nothing is written into the line. A new note is the change
 #           of `ktrig`, which the host counts up at every note-on. From then on the
 #           samples written since the strike are counted, and each of the three taps
 #           knows, sample by sample, how long after the strike the sample it reads was
 #           written. Whatever lies before the strike is not read: there the tap takes
-#           the released shape from the table `giT5pluck`, laid out at the length the
+#           the released shape itself, two straight lines, laid out at the length the
 #           wire was plucked at. `deltap3` interpolates over four samples, one before
 #           and two after its point, so a tap goes over to the line in two steps: on
 #           two samples (`deltapi`) while only those are the new note's, on four one
@@ -2378,9 +2409,6 @@ endop
 #           pitch does in the meantime: a tap that a falling pitch moves back past the
 #           strike reads the shape again. 58 ms after the strike no tap can reach that
 #           far (the longest wire is 55 ms) and the string is on its own.
-#           The table is a `ftgen` in the head and not a `ftgenonce` in the opcode:
-#           `ftgenonce` comes from a plugin module, and a head that needs one does not
-#           compile where the modules do not load -- every orchestra, not this body's.
 #           The first control period counts as a strike too: the wire is plucked as it
 #           is built, at whatever kfreq is then, which is what `wgpluck2` does at init
 #           (there at 20 Hz, kfreq being 0 at i-time). It is not a nicety. The engine's
@@ -2391,9 +2419,19 @@ endop
 #           tools/audition_lro_level_match.cpp: trim 1.000 against 2.328). Plucked at
 #           the build it is heard there. The engine holds the voice it measures at
 #           110 Hz through a second of warm-up and then at the 220 Hz reference, so
-#           what is measured is a string plucked at 110 Hz and moved up an octave a
-#           second later: trim 2.63 at 1x, 2x and 4x, and a note struck at 220 Hz
-#           then plays at -12.4 dB rms at each, 0.4 dB under the engine's target.
+#           the wire is struck a second time there.
+#           The build's pluck is held as it starts: no bridge, no hand, for as long as it
+#           rings, and struck again where the pitch leaps. The engine listens 1.3 to
+#           1.9 s after the build, when a damped wire is silent and a bright one has lost
+#           its highs: read there, kloss 6 got a trim of 8.12, kloss 100 none at all, and
+#           the bright thin corner 4.43 into the limiter. The level of a wire is the level
+#           of its strike, and that is now what the engine reads: trim 2.33 at every
+#           setting, the same whether an author wrote it or a player turned to it, and
+#           2.33 is the trim the body on `wgpluck2` had. A filter behind the wire is
+#           measured on what a note brings it. Only the pluck of the first two control
+#           periods of the performance is the build's (`gkT5now`, which every voice keeps); a wire that starts later, in a
+#           branch, a `reinit` or an event, was struck by a note. A body that plucks again
+#           by a trigger of its own during the engine's warm-up is still read as it decays.
 #           The old body's trim (2.33) was taken from its 20 Hz build-time pluck, and
 #           its struck note played at -26.6, -16.7 and -13.2 dB at 1x, 2x and 4x.
 # BLOCKS  Csound closes a delay-line loop once per k-cycle, so the loop runs in a
@@ -2404,8 +2442,9 @@ endop
 #         up to about 6.7 kHz at 44100 and 8.2 kHz at 176400 and flat above. The two
 #         pickup taps read one sub-block further back, so what is heard is the wire
 #         one sub-block ago (0.09 ms), from the strike's own sample on, and it costs
-#         the loop nothing. Inside a sub-block the two lengths run sample by sample
-#         from the last one's to this one's.
+#         the loop nothing. Inside a sub-block the two lengths and the level run sample by
+#         sample from the last one's to this one's; the pickup slews over the same 4 ms as
+#         the length, so a control that jumps does not click.
 # MEASURED 2026-12-20 through this head, against the body on `wgpluck2` at 176400
 #         (`tools/lco_ab_plucked_follow.py --measure` reprints pitch, ring and colour):
 #   pitch   the opcode alone is within 0.1 cent of the played note from 55 to 880 Hz
@@ -2430,10 +2469,28 @@ endop
 #           first 5 to 30 ms.
 #   cost    one voice with the head: 0.4 % of a core at 44100 and 0.8 % at 176400,
 #           where `wgpluck2` takes 0.2 % and 0.4 %.
+# MEASURED 2026-12-28, with the hand, the pluck point and the level added:
+#   as was  called with four arguments at pick 0.31 it is the opcode of 2026-12-20 to
+#           -146 dB from 55 to 880 Hz at 44100 and 176400.
+#   heard   against the two takes BJ accepted (`tools/lco_ab_plucked_axes.py --built`) at
+#           110, 220 and 440 Hz: the same wave to -78 dB, its level within 0.53 dB, and
+#           2.5 dB under the take at the spiky corner, for the peak (see `level`).
+#   engine  thirteen settings through CsoundEngine at 4x: trim 2.33 for each, highest peak
+#           0.894 at 110, 220 and 440 Hz, nothing in the limiter. A high-pass at 600 Hz
+#           behind the bright wire still puts its attack into it, up to 1.27.
+#   rate    eight rates from 44100 to 200000: at 220 Hz rms within 0.2 dB and tuning 0.00
+#           cents at the default, the dry, the bright and the spiky end. A pickup cannot
+#           sit closer to the bridge than two samples, so at 1760 Hz it is at 0.16 of the
+#           wire at 44100 when 0.05 is asked for: with pick 0.05 that note is 3 dB softer
+#           at 176400 than at 44100 at the bridge and 3 dB louder on the open wire.
+#   strike  the difference to a wire at rest is still exactly 0, with the hand on, at the
+#           bridge, and when the pluck point changes between the two notes.
+#   cost    beside the opcode of 2026-12-20 in the same run, a quarter more at 176400.
 _PLUCK_UDO = r"""
-giT5pluck ftgen 0, 0, 8193, -7, 0, 1024, 0.5, 3072, 0, 3072, -0.5, 1024, 0
-opcode t5pluck, a, kkkk
-  kfreq, ktrig, kpick, krefl xin
+gkT5now init 0                                         ; seconds since the performance began, kept by the voices: inside
+                                                       ;   an opcode `times` starts with the opcode's own first run
+opcode t5pluck, a, kkkkJO
+  kfreq, ktrig, kpick, krefl, kpoint, kloss xin        ; the last two may be left out: 0.25, and no loss
   iouter = ksmps
   iB     = int(sr / 44100 + 0.5)                       ; sub-block: four samples at 44100 and as long
   iB     = (iB >= 8 ? 32 : (iB >= 4 ? 16 : (iB >= 2 ? 8 : 4)))   ; at every rate, a power of two
@@ -2449,10 +2506,17 @@ opcode t5pluck, a, kkkk
   kmade  init 0
   km     init iend                                     ; samples since the pluck, at the sub-block's first one
   kseen  init -1                                       ; the note this wire was last plucked for; -1 = never
+  kfp    init 20                                       ; the pitch it was last plucked at
+  kplay  init 1                                        ; 1 when the pluck is a note, 0 when it is the build's
+  krh    init 1                                        ; the hand's share per trip and the bridge's pole, as they are now
+  kps    init 0
   klast  init 0                                        ; the bridge's last output sample
   kdl    init 0
   kdl0   init 1                                        ; the loop's length when it was plucked
   kta    init 2
+  kplk   init 0.25                                     ; the pluck point of the note that is ringing
+  khs    init 0.155                                    ; the pickup, and the level that goes with it, as they are now
+  kg     init 1
   kpluck init 0
   if kmade == 0 then
     kj     = 0
@@ -2465,33 +2529,70 @@ opcode t5pluck, a, kkkk
   endif
   if kn == 0 then                                      ; the caller's values are new once per control period
     kf     limit kfreq, 20, 12000
+    knew   = 0
+    if ktrig != kseen then                             ; a new note -- or the first pass, which plucks the
+      kplay  = (kseen < 0 && gkT5now < 2 * iouter / sr ? 0 : 1)   ; wire as it is built, as `wgpluck2` is. That one is
+                                                       ;   held as it starts, no loss of any kind: the engine
+      kseen  = ktrig                                   ;   takes its level reference from it, and the level of
+      knew   = 1                                       ;   a wire is the level of its strike
+    elseif kplay == 0 && (kf > 1.5 * kfp || kf < kfp / 1.5) then
+      knew   = 1                                       ; the reference moves to another pitch: struck there
+    endif
     krf    limit krefl, 0.05, 0.98
+    kpt    = (kpoint < 0 ? 0.25 : kpoint)
+    kls    = (kplay == 1 && kloss > 0 ? kloss : 0)
     ks     = ceil(512 / int(176400 / kf))              ; wgpluck2 at 176400 runs a rail shorter than 512 samples
     krs    = 1 - (1 - krf) / ks                        ;   ks times per sample, with its bridge rescaled to this
     kc     = krs / ((1 - krs) * (1 - krs) * (ks * im) * (ks * im))   ; what that bridge takes per trip, at this engine's rate
-    kp     = (2 * kc + 1 - sqrt(4 * kc + 1)) / (2 * kc)              ; and the pole that takes the same: p / (1 - p)^2 = kc
-    kb0    = 1 - kp
-    ka1    = -kp
+    kp     = (kplay == 1 ? (2 * kc + 1 - sqrt(4 * kc + 1)) / (2 * kc) : 0)   ; and the pole that takes the same: p / (1 - p)^2 = kc
     kw0    = 2 * $M_PI * kf / sr                       ; the fundamental, radians per sample
     kdlT   = sr / kf - taninv2(kp * sin(kw0), 1 - kp * cos(kw0)) / kw0   ; one period less the bridge's phase delay
     kdlT   limit kdlT, iB + 2, 0.055 * sr
-    khalf  limit kpick * 0.5, 0.01, 0.49               ; bridge -> pickup, as a share of the loop
-    if ktrig != kseen then                             ; a new note -- or the first pass, which plucks the
-      kseen  = ktrig                                   ;   wire as it is built, as `wgpluck2` is: it is
-      kdl    = kdlT                                    ;   its length at once
+    khalf  limit kpick * 0.5, max(0.01, 2 / kdlT), 0.49   ; bridge -> pickup, as a share of the loop, two samples at least
+    if knew == 1 then                                  ; a pluck: the wire is its length at once
+      kdl    = kdlT
+      kfp    = kf
       kdl0   = kdlT
       km     = 0
       kpluck = 1
+      kplk   limit kpt, 0.01, 0.5
+      kh     = kplk * 0.5                              ; the pluck point as a share of the loop, and the
+      khi    = 1 / kh                                  ;   slopes of the released shape on its two sides
+      khj    = 1 / (0.5 - kh)
     endif
-  endif
+    krho   = 10 ^ (-kls / (20 * kf))                   ; the hand's share: kloss dB per second, once per trip
+    kx     = 2 * khalf                                 ; the mean square and the peak of a wire plucked at kplk
+    kx     = (kx > 0.5 ? 1 - kx : kx)                  ;   and heard at kx, one unit high, before anything is lost
+    if kx >= kplk then
+      kms    = (kx * (1 - kx) - kplk / 3) / ((1 - kplk) * (1 - kplk))
+      ktop   = (1 - kx) / (1 - kplk)
+    else
+      kpq    = kplk * (1 - kplk)
+      kms    = (kpq - kx / 3) * kx * kx / (kpq * kpq)
+      ktop   = kx / kplk
+    endif
+    kgT    = min(sqrt(0.2321185 / kms), 1.7094 / ktop)   ; the rms of the wire plucked at 0.25 and heard at 0.31, or the
+  endif                                                ;   peak the engine's own level law allows, if that is less
   kn     = (kn + 1) % iN
   kdlp   = kdl                                         ; across the sub-block the lengths run from the
   ktap   = kta                                         ;   last one's to this one's, sample by sample
-  kdl    = kdl + (kdlT - kdl) * islew                  ; the length follows the pitch, never jumps
-  kta    limit khalf * kdl, 2, kdl - 2
-  if kpluck == 1 then                                  ; but a pluck's are there at once
+  kglast = kg
+  if kpluck == 1 then                                  ; a pluck's are there at once
+    khs    = khalf
+    kg     = kgT
+    krh    = krho
+    kps    = kp
+  endif
+  kdl    = kdl + (kdlT - kdl) * islew                  ; the length follows the pitch, never jumps,
+  khs    = khs + (khalf - khs) * islew                 ;   and neither do pickup, level, hand and bridge
+  kg     = kg + (kgT - kg) * islew
+  krh    = krh + (krho - krh) * islew
+  kps    = kps + (kp - kps) * islew
+  kta    limit khs * kdl, 2, kdl - 2
+  if kpluck == 1 then
     kdlp   = kdl
     ktap   = kta
+    kglast = kg
   endif
   aw     = aramp + 1 / iB
   adl    = kdlp + (kdl - kdlp) * aw                    ; bridge -> nut -> bridge, in samples
@@ -2509,28 +2610,34 @@ opcode t5pluck, a, kkkk
     alA    deltapi (ata + iB) / sr
     alB    deltapi (adl - ata + iB) / sr
     kinv   = 1 / kdl0
-    avD    tablei axD * kinv, giT5pluck, 1, 0, 1       ; before the pluck the line is taken to hold the released
-    avA    tablei axA * kinv, giT5pluck, 1, 0, 1       ;   shape, laid out at the length it was plucked at and
-    avB    tablei axB * kinv, giT5pluck, 1, 0, 1       ;   negated as the nut returns it
+    aph    wrap axD * kinv, -0.5, 0.5                  ; before the pluck the line is taken to hold the released
+    avD    min aph * khi, (0.5 - aph) * khj
+    avD    max avD, (aph + 0.5) * -khj
+    aph    wrap axA * kinv, -0.5, 0.5                  ;   shape, laid out at the length it was plucked at and
+    avA    min aph * khi, (0.5 - aph) * khj
+    avA    max avA, (aph + 0.5) * -khj
+    aph    wrap axB * kinv, -0.5, 0.5                  ;   negated as the nut returns it
+    avB    min aph * khi, (0.5 - aph) * khj
+    avB    max avB, (aph + 0.5) * -khj
     ag1    limit axD * 1000000, 0, 1                   ; a tap reads the line once every sample it needs was
     ag3    limit (axD - 1) * 1000000, 0, 1             ;   written after the pluck: two of them one sample
-    atD    = atD * ag3 + alD * (ag1 - ag3) - avD * (1 - ag1)   ; in, all four a sample later
+    atD    = atD * ag3 + alD * (ag1 - ag3) - 0.5 * avD * (1 - ag1)   ; in, all four a sample later
     ag1    limit axA * 1000000, 0, 1
     ag3    limit (axA - 1) * 1000000, 0, 1
-    atA    = atA * ag3 + alA * (ag1 - ag3) - avA * (1 - ag1)
+    atA    = atA * ag3 + alA * (ag1 - ag3) - 0.5 * avA * (1 - ag1)
     ag1    limit axB * 1000000, 0, 1
     ag3    limit (axB - 1) * 1000000, 0, 1
-    atB    = atB * ag3 + alB * (ag1 - ag3) - avB * (1 - ag1)
-    afb    = atD - afirst * (kpluck * klast * kp / (1 - kp))   ; a pluck starts the bridge from rest
+    atB    = atB * ag3 + alB * (ag1 - ag3) - 0.5 * avB * (1 - ag1)
+    afb    = atD * krh - afirst * (kpluck * klast * kps / (1 - kps))   ; a pluck starts the bridge from rest
     km     = km + iB
   else                                                 ; after that the wire is on its own
-    afb    = atD
+    afb    = atD * krh
   endif
-  as     biquad afb, kb0, 0, 0, 1, ka1, 0              ; the bridge: state = state*p + x*(1-p)
+  as     biquad afb, 1 - kps, 0, 0, 1, -kps, 0         ; the bridge: state = state*p + x*(1-p)
          delayw as
   klast  vaget iB - 1, as
   kpluck = 0
-  xout   atA - atB                                     ; the wire's displacement at the pickup
+  xout   (atA - atB) * (kglast + (kg - kglast) * aw)   ; the wire's displacement at the pickup, levelled
 endop
 """
 
@@ -2619,6 +2726,7 @@ _HEAD = (
     "  kpres    chnget Spres\n"
     "  ktimb    chnget Stimb\n"
     "  ktrig    chnget Strig\n"
+    "  gkT5now  times\n"                 # for t5pluck, which tells the build from a note by it
     "  kvol1    chnget \"osc1vol\"\n"
     "  koct1    chnget \"osc1oct\"\n"
     "  kvol2    chnget \"osc2vol\"\n"

@@ -102,7 +102,9 @@ def run(prompt, llm, stats, measure=False, freq=220.0, dur=4.0):
         # the number the author chose. So this measures the sound the author
         # described — the plugin's `kp` wiring belongs to the orchestra the host
         # wraps, and this scaffold is not that host.
-        y, err = M.render(out["body"], dur=dur, freq=freq)
+        # With a preroll, so that the note is an edge of `ktrig` as in the plugin; a
+        # plucked wire does not take its settings from the pluck it gets when built.
+        y, err = M.render(out["body"], dur=dur, freq=freq, preroll=0.5)
         out["measured"] = {"error": err} if y is None else dict(
             M.measure(y, freq), warning=err)
     return out
