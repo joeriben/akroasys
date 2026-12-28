@@ -1573,8 +1573,17 @@ std::vector<float> CsoundEngine::renderBareOscillator (const std::string& orches
     // from where the note began, which is 0 for an untouched note whatever the
     // controller. Half-scale here would probe a Y position no untouched note
     // produces.
-    *gate = (MYFLT) 1.0;  *freq = (MYFLT) freqHz;  *vel  = (MYFLT) 0.85;
-    *pres = (MYFLT) 0.0;  *timb = (MYFLT) 0.0;     *trig = (MYFLT) 1.0;
+    *gate = (MYFLT) 0.0;  *freq = (MYFLT) freqHz;  *vel  = (MYFLT) 0.85;
+    *pres = (MYFLT) 0.0;  *timb = (MYFLT) 0.0;     *trig = (MYFLT) 0.0;
+
+    // One control period at rest, discarded, so that the note below is a note-on:
+    // `trig` moves 0 -> 1, as it does for every note the plugin plays. A voice that
+    // starts with trig already up never sees that edge, and a body then sounds with
+    // what it does when it is BUILT -- t5pluck's plain level-reference pluck instead
+    // of the string the author set.
+    if (csoundPerformKsmps(cs) != 0)
+        return {};
+    *gate = (MYFLT) 1.0;  *trig = (MYFLT) 1.0;
 
     const long totalBlocks = (long) std::llround(seconds * sampleRate / (double) kKsmps);
     const long gateOffBlk  = (long) std::llround(gateOffSeconds * sampleRate / (double) kKsmps);
