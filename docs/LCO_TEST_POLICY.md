@@ -56,8 +56,8 @@ Answer all four in writing. A "no" anywhere means the test is not built.
 ## The default task: word–sound matching
 
 The library's anchors already are the hypothesis. `plucked_wire.refl` declares *ringing*
-(0.70), *plucked* (0.78), *dry* (0.85); `pick` declares *wiry* (0.25), *hollow* (0.33),
-*round* (0.35). So:
+(0.55), *plucked* (0.78), *dull* (0.85); `pick` declares *wiry* (0.05), *round* (0.31),
+*hollow* (0.50). So:
 
 - Render one stimulus per anchor, at the anchor's own value. Not an even sweep — the model
   reads anchors, so anchors are what must hold.

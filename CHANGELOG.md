@@ -8,8 +8,8 @@ unbroken.
 
 ### Language-Resonant Oscillator
 
-The new and repaired instruments below are not approved yet; each entry is
-marked open in the library.
+The new and repaired instruments below are not approved yet unless it says so;
+each entry is marked open in the library.
 
 - **The singing bowl and the clarinet are back in the panel,** both approved as
   v1.0.
@@ -77,6 +77,14 @@ marked open in the library.
   setting, where at 1x an A4 used to be gone within a fifth of a second. A
   session or preset keeps the string it was saved with; the new one comes with
   a new prompt.
+
+- **The plucked string has four controls that reach further.** Pick now runs
+  from the very end of the wire (wiry) to its middle (hollow, without even
+  harmonics), where it used to cover a tenth of the wire. Damper is new: a hand
+  on the string that makes a note short and dry at every pitch; Refl only did
+  that to high notes. Bridge is new: at 1 the string is heard at its bridge,
+  bright and rich in harmonics. Refl rings longer at its low end and no longer
+  detunes the string. The default sounds as before.
 
 - **A wavefolder.** "Wavefolder", "west coast", "buchla", "folded sine" open
   `wavefolder`, a sine through the five folding cells of the Buchla 259 timbre

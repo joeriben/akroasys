@@ -93,8 +93,8 @@ def anchor_bodies(entry):
     shipped anchor has an `anchor_code`", so the fallback is never taken).
 
     Indexed by NAME and by VALUE, because neither alone covers the shipped keys:
-    16 anchors match only by name (`plucked_wire`'s `refl=0.70` against a declared
-    0.7) and `fm3`'s `ratio 3=2.5  (under, low: …)` only by value, its key naming
+    16 anchors match only by name (`plucked_wire`'s `pick=0.50` against a declared
+    0.5) and `fm3`'s `ratio 3=2.5  (under, low: …)` only by value, its key naming
     two words where `params` names one. Ambiguity is impossible in the current
     lexicon (no axis repeats a name) and would silently pick one, so it raises.
     """
