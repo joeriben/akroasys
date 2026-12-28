@@ -37,16 +37,24 @@ Authoring rule 1). The string stays the one that ships (Karplus-Strong / Jaffe-S
   TUNING  the shipped body's `klag` line, which detunes the wire away from refl 0.78, is
           left out of both candidates. At 0.78 it is zero.
 
-SIDES   today   the library's body at its shipped anchors.
+SIDES   today   the library's body of 2026-12-20 to 2026-12-28 at its shipped anchors.
         opened  the same wire, same sound at the default, the axes opened.
         bridge  the wire heard at the bridge; its default is brighter than today's.
 
-Nothing here is in the lexicon or in the head. Six notes A2 E3 A3 C4 E4 A4, each held to
+VERDICT, BJ, 2026-12-28: "plucked_wire in dieser Form akzeptiert.", and asked which column:
+"die letzten beiden. Ich dachte das wäre die neu parametrisierten." Both are now ONE entry:
+`plucked_wire` with `bridge` at 0 is `opened`, with `bridge` at 1 it is `bridge`, on the
+head's own `t5pluck`. What was heard is kept beside the takes, an opcode and a body per side,
+and the sides are rendered from those files, so that the page stays the page he heard.
+`--built` renders the library's entry at the same settings and compares it with them.
+
+Six notes A2 E3 A3 C4 E4 A4, each held to
 the end of the clip, and the A3 alone. Every side carries ONE gain, set at its default,
 so the axes keep whatever level they move.
 
     .venv/bin/python tools/lco_ab_plucked_axes.py --side today|opened|bridge   # renders
     .venv/bin/python tools/lco_ab_plucked_axes.py --page                       # wavs + index.html
+    .venv/bin/python tools/lco_ab_plucked_axes.py --built                      # library against heard
 """
 from __future__ import annotations
 
@@ -95,55 +103,54 @@ SIDES = {
 }
 SIDES["bridge"] = SIDES["opened"]
 
-BODY = """; DECAY: SELF
-; LOUDNESS: pick
-; FOLLOWS kfreq: yes, and while the note rings too.
-kring   = {ring}   ; seconds to fall 60 dB beyond what the bridge takes
-krefl   = {refl}   ; the bridge's low-pass
-kpick   = {pick}   ; where along the wire
-kgain   = {gain}
-astr    {op} kfreq * koct1, ktrig, kpick, krefl, kring
-asig    = astr * 0.7 * kgain * kvol1
-"""
-GAIN = {"opened": "0.31 * (1 - 0.31) / (kpick * (1 - kpick))",
-        "bridge": "sqrt(0.31 * (1 - 0.31) / (kpick * (1 - kpick)))"}
-POINT = {"opened": 0.25, "bridge": 0.03}
-
 
 def udo(side: str) -> str:
-    """`t5pluck` with the pluck point and the per-trip loss as its two additions."""
-    n = round(POINT[side] / 2 * 8192)
-    t = W._PLUCK_UDO
-    for old, new, count in (
-        ("giT5pluck ftgen 0, 0, 8193, -7, 0, 1024, 0.5, 3072, 0, 3072, -0.5, 1024, 0",
-         f"giT5p{side} ftgen 0, 0, 8193, -7, 0, {n}, 0.5, {4096 - n}, 0, {4096 - n}, -0.5, {n}, 0", 1),
-        ("opcode t5pluck, a, kkkk", f"opcode t5p{side}, a, kkkkk", 1),
-        ("kfreq, ktrig, kpick, krefl xin", "kfreq, ktrig, kpick, krefl, kt60 xin", 1),
-        (", giT5pluck,", f", giT5p{side},", 3),
-        ("    kb0    = 1 - kp\n", "    kb0    = 1 - kp\n    krho   = 0.001 ^ (1 / (kf * kt60))\n", 1),
-        ("    afb    = atD - ", "    afb    = atD * krho - ", 1),
-        ("    afb    = atD\n", "    afb    = atD * krho\n", 1),
-    ):
-        if t.count(old) != count:
-            raise SystemExit(f"t5pluck has changed: {old!r} found {t.count(old)} times")
-        t = t.replace(old, new)
-    return t
+    """The opcode the side was heard with: `t5pluck` of 2026-12-20 for `today`; the other
+    two add a loss per trip (`kt60`) and, for `bridge`, a pluck point of 0.03."""
+    return (OUT / f"{side}_udo.orc").read_text()
 
 
 def body(side: str, anchor: str) -> str:
-    v = SIDES[side][anchor]
-    if side == "today":
-        return A._with(A._with(A.challenger(), "refl", v["refl"]), "pick", v["pick"])
-    return BODY.format(op=f"t5p{side}", gain=GAIN[side], **v)
+    b = (OUT / f"{side}_body.orc").read_text().rstrip("\n")
+    for name, value in SIDES[side][anchor].items():
+        b = A._with(b, name, value)
+    return b
+
+
+def built(side: str, anchor: str) -> str:
+    """The library's entry at the settings that are this side's anchor."""
+    import lco_axis_probe as P
+    b, v = A.challenger(), SIDES[side][anchor]
+    for name, value in (("refl", v["refl"]), ("pick", v["pick"]),
+                        ("damper", 1.0 if v["ring"] < NEVER else 0.0),
+                        ("bridge", 1.0 if side == "bridge" else 0.0)):
+        b = P.with_axis(b, name, value)
+    return b
+
+
+def compare() -> None:
+    M.SR = RATE
+    W._HEAD = W._HEAD.replace(W._PLUCK_UDO, W._PLUCK_UDO + "".join("\n" + udo(s) for s in SIDES))
+    jobs = [(s, a, f) for s in ("opened", "bridge") for a in SIDES[s] for f in (110.0, 220.0, 440.0)]
+
+    page_db = json.loads((OUT / "levels.json").read_text())["side_gain_db"]
+
+    def one(j):
+        heard, now = (A._render(b(j[0], j[1]), j[2], None, 2.0) for b in (body, built))
+        g = float(np.sqrt(np.mean(now ** 2) / np.mean(heard ** 2)))
+        rest = float(np.sqrt(np.mean((now / g - heard) ** 2) / np.mean(heard ** 2)))
+        return (f"{j[0]:7}{j[1]:8}{j[2]:5.0f} Hz  level against the page "
+                f"{20 * np.log10(g) - page_db[j[0]]:+5.2f} dB  "
+                f"difference at equal level {20 * np.log10(rest + 1e-15):7.1f} dB")
+    with ThreadPoolExecutor(5) as ex:
+        for line in ex.map(one, jobs):
+            print(line, flush=True)
 
 
 def render(side: str) -> None:
     M.SR = RATE
     OUT.mkdir(parents=True, exist_ok=True)
-    if side != "today":
-        W._HEAD = W._HEAD.replace(W._PLUCK_UDO, W._PLUCK_UDO + udo(side))
-        (OUT / f"{side}_udo.orc").write_text(udo(side).lstrip("\n"))
-    (OUT / f"{side}_body.orc").write_text(body(side, "default").rstrip("\n") + "\n")
+    W._HEAD = W._HEAD.replace(W._PLUCK_UDO, W._PLUCK_UDO + "\n" + udo(side))
     jobs = [(a, i) for a in SIDES[side] for i in range(len(NOTES))]
     one = lambda j: A._render(body(side, j[0]), NOTES[j[1]], None, DUR - j[1] * STEP)
     with ThreadPoolExecutor(5) as ex:
@@ -216,8 +223,14 @@ def main() -> None:
     what = ap.add_mutually_exclusive_group(required=True)
     what.add_argument("--side", choices=tuple(SIDES))
     what.add_argument("--page", action="store_true")
+    what.add_argument("--built", action="store_true")
     args = ap.parse_args()
-    page() if args.page else render(args.side)
+    if args.built:
+        compare()
+    elif args.page:
+        page()
+    else:
+        render(args.side)
 
 
 if __name__ == "__main__":
