@@ -100,7 +100,7 @@ the `macos` and `windows` jobs run, and the `release` job waits for both
 
 | Job       | Runner           | Targets                                             |
 |-----------|------------------|-------------------------------------------------------|
-| `macos`   | `macos-14`       | macOS app + VST3 + AU + CLAP, all inside the `.pkg` installer |
+| `macos`   | `macos-15`       | macOS app + VST3 + AU + CLAP, all inside the `.pkg` installer |
 | `linux`   | `ubuntu-latest`  | Linux base standalone + VST3 archives + Ubuntu `.deb` artifact |
 | `windows` | `windows-latest` | Standalone app, VST3, Inno Setup installer          |
 
@@ -160,7 +160,7 @@ Every job:
 
 ### macOS-specific notes
 
-- The `macos` job runs on `macos-14` (Apple Silicon).
+- The `macos` job runs on `macos-15` (Apple Silicon).
 - End-user macOS releases should be both `Developer ID` signed and notarized.
   The release pipeline now supports that directly in
   `installer/macos/build_pkg.sh`.
@@ -189,7 +189,10 @@ Every job:
   early.
 - `installer/macos/build_pkg.sh` accepts signing and notarization options
   either as CLI flags or environment variables:
-  - `MACOS_APP_SIGN_IDENTITY` or `--sign-app-identity`
+  - `MACOS_APP_SIGN_IDENTITY` or `--sign-app-identity`. Give the certificate's
+    SHA-1 fingerprint (`security find-identity -v -p codesigning`), not its
+    name: `codesign` does not find an identity by a name containing an umlaut.
+    `productsign` does.
   - `MACOS_PKG_SIGN_IDENTITY` or `--sign-pkg-identity`
   - `MACOS_NOTARY_KEYCHAIN_PROFILE` or `--notary-keychain-profile`
   - `MACOS_NOTARY_APPLE_ID` / `MACOS_NOTARY_PASSWORD` /
@@ -200,6 +203,15 @@ Every job:
   the final `.pkg` with `Developer ID Installer`, then submits the `.pkg`
   with `xcrun notarytool`, waits for acceptance, and staples the ticket
   before writing the final output archive.
+- Every compiled file inside the bundles is signed one by one first — the
+  Csound libraries in `Contents/libs` and the whole Python backend in
+  `Contents/Resources/backend`. `codesign --deep` reaches neither, and
+  `codesign --verify --deep --strict` does not report it. The script then
+  starts the signed app and the signed backend once, with an empty home
+  directory.
+- `installer/macos/akroasys.entitlements` holds what the hardened runtime
+  must allow the Standalone: the audio input. A new device access (camera,
+  for instance) needs its entry there as well as its text in `Info.plist`.
 
 ### Required macOS signing secrets in GitHub Actions
 

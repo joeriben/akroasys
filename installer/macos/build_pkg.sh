@@ -140,30 +140,40 @@ if [[ -n "$CLAP" ]]; then
     [[ "$(basename "$CLAP")" == *.clap ]] || die "CLAP path must be a .clap bundle: $CLAP"
 fi
 
-# ── Signing the libraries Csound arrived with ────────────────────────
-# `codesign --deep` does NOT sign loose dylibs inside a bundle: measured on this
-# machine, `codesign --force --deep --sign <id> akroasys.app` leaves
-# Contents/libs/libogg.0.8.6.dylib "not signed at all", and
-# `codesign --verify --deep --strict` then still returns 0, because Contents/libs
-# is sealed as resources — the bytes are checked, the nested signatures are not.
-# Under `--options runtime` dyld enforces library validation, so an unsigned or
-# differently-signed dylib there is refused and the app dies before main(). Hence
-# every Mach-O we put in Contents/libs is signed BY NAME, inside out, before the
-# bundle that contains it. No -perm filter: dylibbundler writes its copies 0644.
-sign_bundled_libs() {
-    local bundle="$1" identity="$2" libs="$1/Contents/libs" f
-    [[ -d "$libs" ]] || return 0
+# ── Signing the code nested inside a bundle ──────────────────────────
+# `codesign --deep` does NOT sign loose Mach-O files inside a bundle: measured,
+# `codesign --force --deep --sign <id> akroasys.app` leaves
+# Contents/libs/libogg.0.8.6.dylib and everything under Contents/Resources/backend
+# with whatever signature they arrived with, and `codesign --verify --deep
+# --strict` then still returns 0, because those directories are sealed as
+# resources — the bytes are checked, the nested signatures are not. Two things
+# refuse the result later: under `--options runtime` dyld enforces library
+# validation, so a dylib not signed by the same team kills the process that loads
+# it; and Apple's notary service rejects an upload in which any executable file
+# lacks a Developer ID signature.
+#
+# Hence every Mach-O outside Contents/MacOS is signed BY NAME, before the bundle
+# that contains it. The search covers all of Contents rather than a list of
+# directories, so that code added somewhere new cannot be missed in silence.
+# No -perm filter: dylibbundler writes its copies 0644.
+sign_nested_code() {
+    local bundle="$1" identity="$2" f
+    local code=()
     while IFS= read -r -d '' f; do
         case "$(file -b "$f" 2>/dev/null)" in
-            *Mach-O*) ;;
-            *) continue ;;
+            *Mach-O*) code+=("$f") ;;
         esac
-        codesign --force --timestamp --options runtime --sign "$identity" "$f" \
-            || die "could not sign $f"
-        codesign --verify "$f" || die "signature did not stick on $f"
-    done < <(find "$libs" -type f -print0)
-    echo "    signed $(find "$libs" -type f | wc -l | tr -d ' ') bundled files in \
-$(basename "$bundle")/Contents/libs"
+    done < <(find "$bundle/Contents" -path "$bundle/Contents/MacOS" -prune \
+                  -o -type f -print0)
+    [[ ${#code[@]} -gt 0 ]] || return 0
+    # Several at a time: the files do not depend on each other, and each signature
+    # waits for Apple's timestamp server.
+    printf '%s\0' "${code[@]}" \
+        | xargs -0 -n 8 -P 8 codesign --force --timestamp --options runtime --sign "$identity" \
+        || die "could not sign the code nested in $bundle"
+    printf '%s\0' "${code[@]}" | xargs -0 codesign --verify \
+        || die "a signature did not stick in $bundle"
+    echo "    signed ${#code[@]} nested code files in $(basename "$bundle")"
 }
 
 # ── Temp workspace ───────────────────────────────────────────────────
@@ -181,12 +191,16 @@ STAGED_APP="$STAGE_APP/$(basename "$APP")"
 
 if [[ -n "$APP_SIGN_IDENTITY" ]]; then
     echo "  Signing app bundle with Developer ID..."
-    sign_bundled_libs "$STAGED_APP" "$APP_SIGN_IDENTITY"
+    sign_nested_code "$STAGED_APP" "$APP_SIGN_IDENTITY"
+    # The entitlement is what lets the hardened runtime open an audio input at all
+    # (Resynth captures one in the Standalone); the usage text in Info.plist alone
+    # is not enough. The plug-ins carry none: there the host's own apply.
     codesign \
         --force \
         --deep \
         --timestamp \
         --options runtime \
+        --entitlements "$SCRIPT_DIR/akroasys.entitlements" \
         --sign "$APP_SIGN_IDENTITY" \
         "$STAGED_APP"
     codesign --verify --deep --strict "$STAGED_APP"
@@ -208,7 +222,13 @@ if [[ -n "$APP_SIGN_IDENTITY" ]]; then
     APP_EXEC="$STAGED_APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c \
         'Print :CFBundleExecutable' "$STAGED_APP/Contents/Info.plist")"
     LAUNCH_LOG="$WORK/signed-launch.log"
-    T5YNTH_ALLOW_NO_MODELS=1 "$APP_EXEC" > "$LAUNCH_LOG" 2>&1 &
+    # A home of its own: on a developer's machine the app would otherwise open
+    # that person's session. JUCE asks NSHomeDirectory, which $HOME alone does not
+    # move.
+    LAUNCH_HOME="$WORK/launch-home"
+    mkdir -p "$LAUNCH_HOME"
+    HOME="$LAUNCH_HOME" CFFIXED_USER_HOME="$LAUNCH_HOME" T5YNTH_ALLOW_NO_MODELS=1 \
+        "$APP_EXEC" > "$LAUNCH_LOG" 2>&1 &
     LAUNCH_PID=$!
     sleep 10
     if kill -0 "$LAUNCH_PID" 2>/dev/null; then
@@ -221,6 +241,34 @@ if [[ -n "$APP_SIGN_IDENTITY" ]]; then
         cat "$LAUNCH_LOG" >&2
         exit 1
     fi
+
+    # The backend is a second process with its own hardened runtime and some
+    # hundreds of libraries of its own, and the app above stays up whether or not
+    # it starts — or is there at all. Same check as CI's "Verify bundled binary
+    # starts", on the signed copy. The empty model directory keeps it from loading
+    # whatever model this machine has installed.
+    BACKEND_EXEC="$STAGED_APP/Contents/Resources/backend/pipe_inference"
+    [[ -f "$BACKEND_EXEC" ]] || die "no Python backend in $APP (Contents/Resources/backend)"
+    echo "  Starting the signed backend to prove dyld accepts its libraries..."
+    BACKEND_LOG="$WORK/signed-backend.log"
+    mkdir -p "$LAUNCH_HOME/no-models"
+    HOME="$LAUNCH_HOME" CFFIXED_USER_HOME="$LAUNCH_HOME" \
+        T5YNTH_MODEL_DIR="$LAUNCH_HOME/no-models" T5YNTH_ALLOW_NO_MODELS=1 \
+        "$BACKEND_EXEC" < /dev/null > "$BACKEND_LOG" 2>&1 &
+    BACKEND_PID=$!
+    for _ in $(seq 60); do
+        kill -0 "$BACKEND_PID" 2>/dev/null || break
+        sleep 1
+    done
+    kill "$BACKEND_PID" 2>/dev/null || true
+    wait "$BACKEND_PID" 2>/dev/null || true
+    # The ready frame itself (docs/IPC_PROTOCOL.md): JSON behind binary bytes.
+    if ! grep -aq '"devices"' "$BACKEND_LOG"; then
+        echo "Error: the Developer ID-signed backend does not start:" >&2
+        cat "$BACKEND_LOG" >&2
+        exit 1
+    fi
+    echo "  Signed backend started."
 fi
 
 # Prevent Installer from "following" an existing akroasys.app with the same
@@ -228,8 +276,11 @@ fi
 # land at /Applications on the selected volume.
 COMPONENT_PLIST="$WORK/standalone-components.plist"
 pkgbuild --analyze --root "$STAGE_APP" "$COMPONENT_PLIST" >/dev/null
-/usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$COMPONENT_PLIST"
-/usr/libexec/PlistBuddy -c "Set :0:BundleIsVersionChecked false" "$COMPONENT_PLIST"
+# plutil -replace also creates the key: pkgbuild on macOS 27 no longer writes
+# BundleIsRelocatable into the analysis, and PlistBuddy's Set fails on a missing
+# entry.
+plutil -replace 0.BundleIsRelocatable -bool NO "$COMPONENT_PLIST"
+plutil -replace 0.BundleIsVersionChecked -bool NO "$COMPONENT_PLIST"
 
 pkgbuild \
     --root "$STAGE_APP" \
@@ -283,7 +334,7 @@ if [[ -n "$VST3" ]]; then
 
     if [[ -n "$APP_SIGN_IDENTITY" ]]; then
         echo "  Signing VST3 plugin with Developer ID..."
-        sign_bundled_libs "$STAGED_VST3" "$APP_SIGN_IDENTITY"
+        sign_nested_code "$STAGED_VST3" "$APP_SIGN_IDENTITY"
         codesign \
             --force \
             --deep \
@@ -312,7 +363,7 @@ if [[ -n "$AU" ]]; then
 
     if [[ -n "$APP_SIGN_IDENTITY" ]]; then
         echo "  Signing AU plugin with Developer ID..."
-        sign_bundled_libs "$STAGED_AU" "$APP_SIGN_IDENTITY"
+        sign_nested_code "$STAGED_AU" "$APP_SIGN_IDENTITY"
         codesign \
             --force \
             --deep \
@@ -341,7 +392,7 @@ if [[ -n "$CLAP" ]]; then
 
     if [[ -n "$APP_SIGN_IDENTITY" ]]; then
         echo "  Signing CLAP plugin with Developer ID..."
-        sign_bundled_libs "$STAGED_CLAP" "$APP_SIGN_IDENTITY"
+        sign_nested_code "$STAGED_CLAP" "$APP_SIGN_IDENTITY"
         codesign \
             --force \
             --deep \
