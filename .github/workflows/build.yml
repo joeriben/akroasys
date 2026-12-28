@@ -170,8 +170,11 @@ jobs:
           security import "$PKG_CERT" -k "$KEYCHAIN" -P "$PKG_CERT_P12_PASSWORD" -T /usr/bin/productsign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 
-          APP_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*\"\\(Developer ID Application:[^\"]*\\)\".*/\\1/p' | head -n 1)"
-          PKG_IDENTITY="$(security find-identity -v -p basic "$KEYCHAIN" | sed -n 's/.*\"\\(Developer ID Installer:[^\"]*\\)\".*/\\1/p' | head -n 1)"
+          # The fingerprint, not the name: codesign does not find an identity by a
+          # name containing an umlaut ("no identity found", measured), and this
+          # one contains one. productsign does.
+          APP_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/"Developer ID Application:/ {print $2; exit}')"
+          PKG_IDENTITY="$(security find-identity -v -p basic "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Installer:[^"]*\)".*/\1/p' | head -n 1)"
 
           test -n "$APP_IDENTITY"
           test -n "$PKG_IDENTITY"
