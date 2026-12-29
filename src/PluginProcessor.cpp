@@ -1115,8 +1115,32 @@ void T5ynthProcessor::drainStepRecordQueue()
 
 // ── Event Log (.t5evt) ───────────────────────────────────────────────────────
 
+int T5ynthProcessor::arpLeadStrand() const
+{
+    if (activeSeqEngine == SeqEngine::Gen) return 0;
+    if (activeSeqEngine == SeqEngine::Phrase)
+        // No part on: nothing plays, and no strand has this number.
+        return phraseArpPart_ >= 0 ? StrandId::PhraseMain + phraseArpPart_ : -2;
+    return -1;
+}
+
+void T5ynthProcessor::endVoicesNow(size_t from, NoteEventLogEntry::Source source)
+{
+    // A session log holds the note-ons of what ends here: without the ends its
+    // replay would leave the notes sounding.
+    if (eventLogRecordingActive())
+        logInternalNoteEventsFrom(from, source);
+    for (size_t i = from; i < internalNoteEvents_.size(); ++i)
+    {
+        const auto& ev = internalNoteEvents_[i];
+        if (ev.type == VoiceEvent::Type::NoteOff)
+            voiceManager.noteOff(ev.note, ev.strandId, /*forceRelease=*/true, ev.mpeChannel);
+    }
+    internalNoteEvents_.resize(from);   // only shrinks: no allocation
+}
+
 void T5ynthProcessor::logInternalNoteEventsFrom(size_t startIndex, NoteEventLogEntry::Source source,
-                                                bool skipLeadForArp, bool genModeForSkip)
+                                                bool skipLeadForArp)
 {
     // Audio thread. internalNoteEvents_[startIndex..) is exactly what the
     // just-returned producer call appended (GenSeq/StepSeq/Arp all append their
@@ -1125,10 +1149,11 @@ void T5ynthProcessor::logInternalNoteEventsFrom(size_t startIndex, NoteEventLogE
     // same processBlock) still WILL touch it if skipLeadForArp is set, so those
     // entries are excluded here rather than logged and then also logged again
     // as the arp notes derived from them.
+    const int leadStrand = arpLeadStrand();
     for (size_t i = startIndex; i < internalNoteEvents_.size(); ++i)
     {
         const auto& ev = internalNoteEvents_[i];
-        if (skipLeadForArp && (genModeForSkip ? (ev.strandId == 0) : (ev.strandId < 0)))
+        if (skipLeadForArp && ev.strandId == leadStrand)
             continue;
         NoteEventLogEntry e;
         e.timestamp   = eventLogBlockStart_ + static_cast<uint64_t>(juce::jmax(0, ev.sampleOffset));
@@ -2728,11 +2753,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
         juce::ParameterID{PID::seqEngine, 1}, "Seq Engine",
         toChoices(SeqEngine::kEntries), SeqEngine::Step));
 
-    // Phrase sequencer (docs/PHRASE_SEQ_CONCEPT.md). The motif is not a
-    // parameter: it lives in the state XML and the preset's phraseSeq block.
-    params.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID{PID::phrPart, 1}, "Phrase Part",
-        toChoices(PhrPart::kEntries), PhrPart::Bass));
+    // Phrase sequencer (docs/PHRASE_SEQ_CONCEPT.md): what all parts share,
+    // then what each has of its own. The motifs are not parameters: they live
+    // in the state XML and the preset's phraseSeq block.
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{PID::phrHarm, 1}, "Phrase Harmony",
         toChoices(PhrHarm::kEntries), PhrHarm::Pedal));
@@ -2754,30 +2777,37 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{PID::phrExt7, 1}, "Phrase Ext 7", false));
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID{PID::phrLen, 1}, "Phrase Len",
-        toChoices(PhrLen::kEntries), PhrLen::B1));
-    params.push_back(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID{PID::phrPulses, 1}, "Phrase Pulses", 1, 32, 4));
-    params.push_back(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID{PID::phrRotation, 1}, "Phrase Rotation", 0, 31, 0));
-    params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{PID::phrBars, 1}, "Phrase Bars",
         toChoices(PhrBars::kEntries), PhrBars::B8));
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{PID::phrForm, 1}, "Phrase Form",
         toChoices(PhrForm::kEntries), PhrForm::AAAB));
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{PID::phrVariation, 1}, "Phrase Variation",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{PID::phrEvolve, 1}, "Phrase Evolve",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
-    params.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID{PID::phrLayer, 1}, "Phrase Layer",
-        toChoices(PhrLayer::kEntries), PhrLayer::Off));
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{PID::phrSlide, 1}, "Phrase Slide",
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    for (int i = 0; i < PhrPart::kCount; ++i)
+    {
+        const auto& id = PID::phrParts[i];
+        const juce::String name = juce::String("Phrase ") + PhrPart::kEntries[i].label + " ";
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{id.on, 1}, name + "On", i == PhrPart::Bass));
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{id.layer, 1}, name + "Layer",
+            toChoices(PhrLayer::kEntries), PhrLayer::Off));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{id.slide, 1}, name + "Slide",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{id.len, 1}, name + "Len",
+            toChoices(PhrLen::kEntries), PhrLen::B1));
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID{id.pulses, 1}, name + "Pulses", 1, 32, 4));
+        params.push_back(std::make_unique<juce::AudioParameterInt>(
+            juce::ParameterID{id.rotation, 1}, name + "Rotation", 0, 31, 0));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{id.variation, 1}, name + "Variation",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{id.evolve, 1}, name + "Evolve",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    }
 
     // Generative sequencer
     params.push_back(std::make_unique<juce::AudioParameterInt>(
@@ -3205,7 +3235,7 @@ void T5ynthProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     internalNoteEvents_.reserve(2048);
     stepSequencer.prepare(sampleRate, samplesPerBlock);
     generativeSequencer.prepare(sampleRate, samplesPerBlock);
-    phraseSequencer.prepare(sampleRate);
+    phraseParts.prepare(sampleRate);
     arpeggiator.prepare(sampleRate, samplesPerBlock);
     lfo1Buffer.resize(static_cast<size_t>(samplesPerBlock));
     lfo2Buffer.resize(static_cast<size_t>(samplesPerBlock));
@@ -4460,15 +4490,15 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // it ends.
     const bool seqSwitchByLoad = seqTransferHoldDepth_ > 0 || seqTransferSkipNext_;
     seqTransferSkipNext_ = false;
-    // The phrase view while stopped: the first bar rendered from the stored
-    // motif and the parameters as they are now, brought up to date in the
+    // The phrase view while stopped: each part's first bar rendered from its
+    // stored motif and the parameters as they are now, brought up to date in the
     // phrase section below. A change made while silent (Dice, a load, a phrase
     // parameter) wakes the block the same way, or the view, and Phrase -> Step,
     // which copies it, would keep the bar from before the change. Self-clearing:
     // the phrase section takes the config and renders, after which nothing
-    // differs; ~20 relaxed loads per idle block while Phrase is stopped.
+    // differs; ~50 relaxed loads per idle block while Phrase is stopped.
     const bool phraseViewPending = activeSeqEngine == SeqEngine::Phrase && ! seqRunning
-        && phraseSequencer.viewPendingWhileStopped(phraseConfigFromParams(), hostTsNum_, hostTsDen_);
+        && phraseParts.viewPendingWhileStopped(phraseSettingsFromParams(), hostTsNum_, hostTsDen_);
     // Read the arp's enable state HERE, above the idle gate, not down at the arp
     // stage: the deep-idle branch returns before the arp stage ever runs, and
     // arpWasEnabled has to be kept honest across that return (see below).
@@ -5006,7 +5036,12 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (activeSeqEngine == SeqEngine::Gen)
             generativeSequencer.allNotesOff(internalNoteEvents_);
         else if (activeSeqEngine == SeqEngine::Phrase)
-            phraseSequencer.allNotesOff(internalNoteEvents_);
+        {
+            // Only the part whose line it takes; the others sound on beside it.
+            phraseArpPart_ = phraseParts.arpPartFor(phraseSettingsFromParams().on);
+            if (phraseArpPart_ >= 0)
+                phraseParts.endNotes(phraseArpPart_, internalNoteEvents_);
+        }
         else
             stepSequencer.allNotesOff(internalNoteEvents_);
 
@@ -5036,14 +5071,9 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // the transport stop. This note is being TAKEN AWAY by the synth, not
         // lifted by a finger, which is what forceRelease means (VoiceManager.h).
         // Playing over a sequencer with the damper down is ordinary.
-        for (size_t i = flushFrom; i < internalNoteEvents_.size(); ++i)
-        {
-            const auto& flushed = internalNoteEvents_[i];
-            if (flushed.type == VoiceEvent::Type::NoteOff)
-                voiceManager.noteOff(flushed.note, flushed.strandId,
-                                     /*forceRelease=*/true, flushed.mpeChannel);
-        }
-        internalNoteEvents_.resize(flushFrom);
+        endVoicesNow(flushFrom, activeSeqEngine == SeqEngine::Gen    ? NoteEventLogEntry::Source::GenerativeSequencer
+                              : activeSeqEngine == SeqEngine::Phrase ? NoteEventLogEntry::Source::PhraseSequencer
+                                                                     : NoteEventLogEntry::Source::StepSequencer);
 
         // Keys already down were sounding as ordinary voices; from this block on
         // the arp plays them instead. Release those voices or they drone under
@@ -5203,23 +5233,26 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         }
         else if (transfer && from == SeqEngine::Phrase && to == SeqEngine::Step)
         {
-            // Phrase → Step: the bar the phrase view shows goes into the step
-            // grid. Every phrase step is one step-long onset; a slide holds it
-            // into the next onset, which is the step grid's slide on the
-            // source step. Accents map to full velocity, the rest to the step
-            // default, so From Step reads the accents back (> 0.85).
+            // Phrase → Step: the shown part's bar, as the phrase view has it,
+            // goes into the step grid. Every phrase step is one step-long
+            // onset; a slide holds it into the next onset, which is the step
+            // grid's slide on the source step. Accents map to full velocity,
+            // the rest to the step default, so From Step reads the accents
+            // back (> 0.85).
             // Stopped, the view first takes what changed in this block (a
             // Dice, a load, a phrase parameter, the time signature): the
             // phrase section, which brings it up to date otherwise, does not
             // run in a block that switches away from Phrase.
-            if (! phraseSequencer.isRunning())
+            const int shown = getPhraseShownPart();
+            auto& phrasePart = phraseParts.part(shown);
+            if (! phrasePart.isRunning())
             {
-                phraseSequencer.setConfig(phraseConfigFromParams());
-                phraseSequencer.setTimeSignature(hostTsNum_, hostTsDen_);
-                phraseSequencer.updateStoppedView();
+                phrasePart.setConfig(phraseConfigFromParams(shown));
+                phrasePart.setTimeSignature(hostTsNum_, hostTsDen_);
+                phrasePart.updateStoppedView();
             }
             std::array<PhraseModel::StepView, PhraseModel::kMaxBarSteps> view {};
-            const int n = phraseSequencer.readView(view);
+            const int n = phrasePart.readView(view);
             if (n > 0)
             {
                 stepSequencer.setNumSteps(n);
@@ -5252,14 +5285,20 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // across the swap.
         if (from == SeqEngine::Step)
         {
+            const size_t stepOffs = internalNoteEvents_.size();
             stepSequencer.allNotesOff(internalNoteEvents_);
+            // With the arpeggiator on, the step line's note sounds nowhere: the
+            // arp has it. Its note-off would reach the arp's own voice, which
+            // plays under the same source id.
+            if (arpEnabled)
+                internalNoteEvents_.resize(stepOffs);   // only shrinks: no allocation
             stopSequencerOneShots();
             stepSequencer.stop();
         }
         else if (from == SeqEngine::Phrase)
         {
-            phraseSequencer.allNotesOff(internalNoteEvents_);
-            phraseSequencer.stop();
+            phraseParts.stop(internalNoteEvents_);
+            phraseArpPart_ = -1;
         }
         else
         {
@@ -5474,7 +5513,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         generativeSequencer.processBlock(buffer, internalNoteEvents_);
         if (eventLogRecordingActive())
             logInternalNoteEventsFrom(eventLogGenSeqBefore_, NoteEventLogEntry::Source::GenerativeSequencer,
-                                     seqRunning && arpEnabled, /*genModeForSkip=*/true);
+                                     seqRunning && arpEnabled);
 
         // Write effective (post-drift) values back to APVTS so sliders move
         {
@@ -5506,25 +5545,37 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
     else if (activeSeqEngine == SeqEngine::Phrase)
     {
-        phraseSequencer.setConfig(phraseConfigFromParams());
-        phraseSequencer.setTimeSignature(hostTsNum_, hostTsDen_);
+        const auto phraseSettings = phraseSettingsFromParams();
+        for (size_t i = 0; i < phraseSettings.on.size(); ++i)
+            if (phraseSettings.on[i])
+                phrasePartUsed_[i].store(true, std::memory_order_relaxed);
 
-        if (seqRunning)
+        // The part the arpeggiator takes its line from. When that one is
+        // switched off it moves on to another, whose sounding notes end here
+        // like the lead's at the arp's own edge above: from this block on the
+        // lead filter below drops their note-offs. The line it had is over,
+        // so the arpeggio waits for the new one's first note.
+        const int arpPart = arpEnabled ? phraseParts.arpPartFor(phraseSettings.on) : -1;
+        if (arpPart != phraseArpPart_)
         {
-            phraseSequencer.start();
+            if (arpPart >= 0)
+            {
+                const size_t flushFrom = internalNoteEvents_.size();
+                phraseParts.endNotes(arpPart, internalNoteEvents_);
+                endVoicesNow(flushFrom, NoteEventLogEntry::Source::PhraseSequencer);
+            }
+            if (phraseArpPart_ >= 0)
+                arpeggiator.clearSeqLead();
+            phraseArpPart_ = arpPart;
         }
-        else if (phraseSequencer.isRunning())
-        {
-            // processBlock emits nothing once stopped: end what sounds first.
-            phraseSequencer.allNotesOff(internalNoteEvents_);
-            phraseSequencer.stop();
-        }
+
         const size_t eventLogPhraseSeqBefore_ = internalNoteEvents_.size();
-        phraseSequencer.processBlock(numSamples, static_cast<double>(phraseBpm),
-                                     phraseHostSync, hostPpq_, internalNoteEvents_);
+        phraseParts.processBlock(seqRunning, phraseSettings, hostTsNum_, hostTsDen_,
+                                 numSamples, static_cast<double>(phraseBpm),
+                                 phraseHostSync, hostPpq_, internalNoteEvents_);
         if (eventLogRecordingActive())
             logInternalNoteEventsFrom(eventLogPhraseSeqBefore_, NoteEventLogEntry::Source::PhraseSequencer,
-                                     seqRunning && arpEnabled, /*genModeForSkip=*/false);
+                                     seqRunning && arpEnabled);
     }
     else
     {
@@ -5544,14 +5595,14 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         stepSequencer.processBlock(buffer, internalNoteEvents_);
         if (eventLogRecordingActive())
             logInternalNoteEventsFrom(eventLogStepSeqBefore_, NoteEventLogEntry::Source::StepSequencer,
-                                     seqRunning && arpEnabled, /*genModeForSkip=*/false);
+                                     seqRunning && arpEnabled);
     }
 
     // Consume the bar-start flags (sequencer display + sync-arm release). Both
     // are taken every block, so neither holds a stale bar across an engine
     // switch; only the engine that runs sets its flag.
     const bool stepBarStart   = stepSequencer.barStartFlag.exchange(false);
-    const bool phraseBarStart = phraseSequencer.barStartFlag.exchange(false);
+    const bool phraseBarStart = phraseParts.takeBarStart();
     if (stepBarStart || phraseBarStart)
     {
         barBoundaryFlag.store(true, std::memory_order_relaxed);
@@ -5644,9 +5695,10 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
         if (seqRunning)
         {
-            // The running sequencer offers its lead note. Lead = the main line
-            // of the step and phrase engines (strandId < 0) or gen-seq strand 0;
-            // the other strands keep sounding alongside the arp. Pull every lead
+            // The running sequencer offers its lead note. Lead = the step
+            // sequencer's line, the main line of the phrase part the arp has,
+            // or gen-seq strand 0 (arpLeadStrand); the other strands keep
+            // sounding alongside the arp. Pull every lead
             // event out of the internal stream — held keys outrank the lead, but
             // either way it must not sound raw underneath the arp. The lead note
             // is the block's latest lead onset; a phrase Stab puts a whole chord
@@ -5654,13 +5706,12 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             int leadNote = -1;
             int leadOffset = -1;
             float leadVel = 0.0f;
-            const bool genMode = activeSeqEngine == SeqEngine::Gen;
+            const int leadStrand = arpLeadStrand();
             internalNoteEvents_.erase(
                 std::remove_if(internalNoteEvents_.begin(), internalNoteEvents_.end(),
                     [&](const VoiceEvent& e)
                     {
-                        const bool lead = genMode ? (e.strandId == 0) : (e.strandId < 0);
-                        if (!lead) return false;
+                        if (e.strandId != leadStrand) return false;
                         if (e.type == VoiceEvent::Type::NoteOn
                             && (e.sampleOffset > leadOffset
                                 || (e.sampleOffset == leadOffset && e.note < leadNote)))
@@ -6181,7 +6232,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                             const float glideMs = (ev.artic == VoiceEvent::Articulation::Bind)
                                 ? 0.0f
                                 : activeSeqEngine == SeqEngine::Phrase
-                                    ? phraseSequencer.getGlideTime(static_cast<double>(phraseBpm))
+                                    ? phraseParts.part(0).getGlideTime(static_cast<double>(phraseBpm))
                                     : stepSequencer.getGlideTime();
                             lastMidiNote.store(ev.note, std::memory_order_relaxed);
                             lastMidiVelocity.store(juce::roundToInt(ev.velocity * 127.0f),
@@ -7841,15 +7892,16 @@ static_assert(PhrLayer::Off == static_cast<int>(PhraseModel::Layer::Off)
               && PhrLayer::Answer == static_cast<int>(PhraseModel::Layer::Answer),
               "PhrLayer index order must equal PhraseModel::Layer.");
 
-PhraseModel::Config T5ynthProcessor::phraseConfigFromParams() const
+PhraseModel::Config T5ynthProcessor::phraseConfigFromParams(int part) const
 {
     auto idx = [](const ParamHandoff::Ref& p, int count)
     {
         return juce::jlimit(0, count - 1, static_cast<int>(p->load()));
     };
 
+    const auto& own = paramCache.phrPart[juce::jlimit(0, PhrPart::kCount - 1, part)];
     PhraseModel::Config c;
-    c.part = static_cast<PhraseModel::Part>(idx(paramCache.phrPart, PhrPart::kCount));
+    c.part = static_cast<PhraseModel::Part>(juce::jlimit(0, PhrPart::kCount - 1, part));
     c.harm = static_cast<PhraseModel::Harm>(idx(paramCache.phrHarm, PhrHarm::kCount));
     c.chordDegrees = { idx(paramCache.phrChord1, PhrChord::kCount),
                        idx(paramCache.phrChord2, PhrChord::kCount),
@@ -7857,22 +7909,89 @@ PhraseModel::Config T5ynthProcessor::phraseConfigFromParams() const
                        idx(paramCache.phrChord4, PhrChord::kCount) };
     c.chordRateBars = PhrChordRate::bars(idx(paramCache.phrChordRate, PhrChordRate::kCount));
     c.ext7       = paramCache.phrExt7->load() > 0.5f;
-    c.len        = PhrLen::bars(idx(paramCache.phrLen, PhrLen::kCount));
+    c.len        = PhrLen::bars(idx(own.len, PhrLen::kCount));
     c.stepsPerBar = PhraseModel::stepsPerBarForDivision(idx(paramCache.seqDivision, SeqDivision::kCount));
-    c.pulses     = static_cast<int>(paramCache.phrPulses->load());
-    c.rotation   = static_cast<int>(paramCache.phrRotation->load());
+    c.pulses     = static_cast<int>(own.pulses->load());
+    c.rotation   = static_cast<int>(own.rotation->load());
     c.phraseBars = PhrBars::bars(idx(paramCache.phrBars, PhrBars::kCount));
     c.form       = static_cast<PhraseModel::Form>(idx(paramCache.phrForm, PhrForm::kCount));
-    c.variation  = paramCache.phrVariation->load();
-    c.evolve     = paramCache.phrEvolve->load();
-    c.slide      = paramCache.phrSlide->load();
-    c.layer      = static_cast<PhraseModel::Layer>(idx(paramCache.phrLayer, PhrLayer::kCount));
+    c.variation  = own.variation->load();
+    c.evolve     = own.evolve->load();
+    c.slide      = own.slide->load();
+    c.layer      = static_cast<PhraseModel::Layer>(idx(own.layer, PhrLayer::kCount));
     c.scaleType  = idx(paramCache.scaleType, ScaleType::kCount);
     c.scaleRoot  = idx(paramCache.scaleRoot, ScaleRoot::kCount);
     c.gate       = paramCache.seqGate->load();
     c.shuffle    = paramCache.seqShuffle->load();
     c.transpose  = (idx(paramCache.seqOctave, SeqOctave::kCount) - 2) * 12;
     return c;
+}
+
+bool T5ynthProcessor::isPhrasePartOn(int part) const
+{
+    return paramCache.phrPart[juce::jlimit(0, PhrPart::kCount - 1, part)].on->load() > 0.5f;
+}
+
+T5ynthPhraseParts::Settings T5ynthProcessor::phraseSettingsFromParams() const
+{
+    T5ynthPhraseParts::Settings st;
+    for (int i = 0; i < PhrPart::kCount; ++i)
+    {
+        st.config[static_cast<size_t>(i)] = phraseConfigFromParams(i);
+        st.on[static_cast<size_t>(i)] = isPhrasePartOn(i);
+    }
+    return st;
+}
+
+void T5ynthProcessor::phrasePartClicked(int part)
+{
+    part = juce::jlimit(0, PhrPart::kCount - 1, part);
+    const int shown = getPhraseShownPart();
+    auto write = [this](const char* id, float normalised)
+    {
+        if (auto* par = parameters.getParameter(id))
+            if (par->getValue() != normalised)
+                par->setValueNotifyingHost(normalised);
+    };
+    const auto& ids = PID::phrParts[part];
+    for (int i = 0; i < PhrPart::kCount; ++i)
+        if (isPhrasePartOn(i))
+            phrasePartUsed_[static_cast<size_t>(i)].store(true, std::memory_order_relaxed);
+    if (part == shown)
+    {
+        write(ids.on, isPhrasePartOn(part) ? 0.0f : 1.0f);
+        phrasePartUsed_[static_cast<size_t>(part)].store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (! isPhrasePartOn(part))
+    {
+        if (! isPhrasePartUsed(part))
+        {
+            // Never used: it takes over what the shown part plays, recast for
+            // its own register and tones (fitMotif), as choosing a part did
+            // when one played at a time. Dice gives it a line of its own.
+            const auto& from = PID::phrParts[shown];
+            for (size_t i = 1; i < ids.all().size(); ++i)   // from `layer` on; all() starts with `on`
+                if (const auto* src = parameters.getParameter(from.all()[i]))
+                    write(ids.all()[i], src->getValue());
+            phraseParts.part(part).setStoredMotif(phraseParts.part(shown).getStoredMotif());
+        }
+        phrasePartUsed_[static_cast<size_t>(part)].store(true, std::memory_order_relaxed);
+        write(ids.on, 1.0f);
+    }
+    setPhraseShownPart(part);
+}
+
+bool T5ynthProcessor::isPhrasePartUsed(int part) const
+{
+    if (phrasePartUsed_[static_cast<size_t>(part)].load(std::memory_order_relaxed) || isPhrasePartOn(part))
+        return true;
+    for (size_t i = 1; i < PID::phrParts[part].all().size(); ++i)
+        if (const auto* par = parameters.getParameter(PID::phrParts[part].all()[i]))
+            if (std::abs(par->getValue() - par->getDefaultValue()) > 1.0e-4f)
+                return true;
+    const auto m = phraseParts.part(part).getStoredMotif();
+    return m.len != 0 || m.seed != PhraseModel::Motif {}.seed;
 }
 
 bool T5ynthProcessor::phraseTakesKeys() const
@@ -7892,7 +8011,7 @@ void T5ynthProcessor::phraseKeyPress(int note, std::uint16_t channelBit)
     if (! wasDown)
     {
         ++phraseKeysDown_;
-        phraseSequencer.keyOn(note);
+        phraseParts.keyOn(note);
     }
 }
 
@@ -7906,7 +8025,7 @@ void T5ynthProcessor::phraseKeyRelease(int note, std::uint16_t channelBit)
     if (wasDown && ! phraseKeyIsDown(note))
     {
         --phraseKeysDown_;
-        phraseSequencer.keyOff(note);
+        phraseParts.keyOff(note);
     }
 }
 
@@ -7916,7 +8035,7 @@ void T5ynthProcessor::releaseAllPhraseKeys()
         return;
     for (int note = 0; note < 128; ++note)
         if (phraseKeyIsDown(note))
-            phraseSequencer.keyOff(note);
+            phraseParts.keyOff(note);
     phraseKeyChannels_.fill(0);
     phraseKeyFromComputer_.fill(false);
     phraseKeysDown_ = 0;
@@ -7981,16 +8100,18 @@ void T5ynthProcessor::routePhraseKeys(juce::MidiBuffer& midi, bool replayActive)
 void T5ynthProcessor::phraseDice()
 {
     const auto seed = static_cast<std::uint32_t>(juce::Random::getSystemRandom().nextInt());
-    phraseSequencer.dice(phraseConfigFromParams(), seed);
+    const int part = getPhraseShownPart();
+    phraseParts.part(part).dice(phraseConfigFromParams(part), seed);
 }
 
 void T5ynthProcessor::phraseKeep()
 {
-    phraseSequencer.keep();
+    phraseParts.part(getPhraseShownPart()).keep();
 }
 
 bool T5ynthProcessor::phraseFromSteps()
 {
+    const int part = getPhraseShownPart();
     std::array<PhraseModel::StepInput, T5ynthStepSequencer::MAX_STEPS> in {};
     const int count = juce::jlimit(0, T5ynthStepSequencer::MAX_STEPS, stepSequencer.getNumSteps());
     for (int i = 0; i < count; ++i)
@@ -8000,26 +8121,37 @@ bool T5ynthProcessor::phraseFromSteps()
                                        st.bindMode == T5ynthStepSequencer::BindMode::Glide,
                                        st.velocity };
     }
-    if (! phraseSequencer.fromSteps(in.data(), count, phraseConfigFromParams()))
+    if (! phraseParts.part(part).fromSteps(in.data(), count, phraseConfigFromParams(part)))
         return false;
 
     // The analysed motif records the shape it was made for; with Len / Pulses
     // / Rotation set to it, fitMotif plays it as analysed.
-    const auto m = phraseSequencer.getStoredMotif();
+    const auto m = phraseParts.part(part).getStoredMotif();
     auto write = [this](const char* id, float value)
     {
         if (auto* par = parameters.getParameter(id))
             par->setValueNotifyingHost(par->convertTo0to1(value));
     };
-    write(PID::phrLen, static_cast<float>(m.len == 2 ? PhrLen::B2 : PhrLen::B1));
-    write(PID::phrPulses, static_cast<float>(m.pulses));
-    write(PID::phrRotation, static_cast<float>(m.rotation));
+    write(PID::phrParts[part].len, static_cast<float>(m.len == 2 ? PhrLen::B2 : PhrLen::B1));
+    write(PID::phrParts[part].pulses, static_cast<float>(m.pulses));
+    write(PID::phrParts[part].rotation, static_cast<float>(m.rotation));
     return true;
 }
 
 bool T5ynthProcessor::phraseUndo()
 {
-    return phraseSequencer.undo();
+    return phraseParts.part(getPhraseShownPart()).undo();
+}
+
+void T5ynthProcessor::clearPhraseMotifs()
+{
+    for (int i = 0; i < PhrPart::kCount; ++i)
+    {
+        phraseParts.part(i).setStoredMotif(PhraseModel::Motif {});
+        phrasePartUsed_[static_cast<size_t>(i)].store(false, std::memory_order_relaxed);
+    }
+    setPhraseShownPart(PhrPart::Bass);
+    phraseParts.setArpPart(-1);
 }
 
 float T5ynthProcessor::resolveSyncBpm() const
@@ -10670,6 +10802,7 @@ void T5ynthProcessor::getStateInformation(juce::MemoryBlock& destData)
 // defined with the choice-key helpers below.
 static juce::var phraseMotifToVar(const PhraseModel::Motif& m);
 static PhraseModel::Motif phraseMotifFromVar(const juce::var& v);
+static int phrasePartFromKey(const juce::String& key);
 
 void T5ynthProcessor::writeState(juce::MemoryBlock& destData, bool withLro)
 {
@@ -10681,9 +10814,23 @@ void T5ynthProcessor::writeState(juce::MemoryBlock& destData, bool withLro)
     xml->setAttribute("midiClockEnabled", midiClockEnabled_.load());
     xml->setAttribute("modalityEpoch", currentModalityEpoch_);
     xml->setAttribute("calibEpoch", Calibration::kEpoch);
-    // The phrase motif is not a parameter (docs/PHRASE_SEQ_CONCEPT.md §5).
-    xml->setAttribute("phraseMotif",
-                      juce::JSON::toString(phraseMotifToVar(phraseSequencer.getStoredMotif()), true));
+    // The phrase parts' motifs, the part the panel shows and the one the arp
+    // has are not parameters (docs/PHRASE_SEQ_CONCEPT.md §5).
+    {
+        auto* motifs = new juce::DynamicObject();
+        const juce::var motifsVar(motifs);
+        for (int i = 0; i < PhrPart::kCount; ++i)
+            if (isPhrasePartUsed(i))
+                motifs->setProperty(PhrPart::kEntries[i].key,
+                                    phraseMotifToVar(phraseParts.part(i).getStoredMotif()));
+        xml->setAttribute("phraseMotifs", juce::JSON::toString(motifsVar, true));
+        xml->setAttribute("phraseShownPart", PhrPart::kEntries[getPhraseShownPart()].key);
+        // The tree keeps the attributes of the state it was loaded from.
+        xml->removeAttribute("phraseMotif");
+        xml->removeAttribute("phraseArpPart");
+        if (const int arp = phraseParts.getArpPart(); arp >= 0)
+            xml->setAttribute("phraseArpPart", PhrPart::kEntries[arp].key);
+    }
     // Csound orchestra (mirrors exportJsonPreset's engine block): PID::engineMode
     // is an APVTS param, so a session saved in Csound mode would otherwise reload
     // with the wrong (built-in, or a reused live instance's previous-project)
@@ -10990,6 +11137,39 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
                                                    ? SeqEngine::Gen : SeqEngine::Step));
         }
 
+        // One Phrase part played at a time until v3.2.0-beta.0, chosen by
+        // phr_part, with one set of values. That part is on with them now and
+        // the others are off. The old nodes go: the tree keeps nodes without a
+        // parameter, and would save them beside the new ones.
+        int oldPhrasePart = -1;
+        {
+            const auto find = [&](const char* id) { return loadedTree.getChildWithProperty("id", juce::String(id)); };
+            const auto old = find(PhrOldId::part);
+            if (old.isValid() && ! hasParam(PID::phrParts[0].on))
+            {
+                oldPhrasePart = juce::jlimit(0, PhrPart::kCount - 1,
+                                             juce::roundToInt(static_cast<float>(old.getProperty("value"))));
+                auto append = [&](const char* id, const juce::var& value)
+                {
+                    juce::ValueTree node("PARAM");
+                    node.setProperty("id", id, nullptr);
+                    node.setProperty("value", value, nullptr);
+                    loadedTree.appendChild(node, nullptr);
+                };
+                for (int i = 0; i < PhrPart::kCount; ++i)
+                    append(PID::phrParts[i].on, i == oldPhrasePart ? 1.0f : 0.0f);
+                for (size_t i = 0; i < std::size(PhrOldId::values); ++i)
+                    if (const auto node = find(PhrOldId::values[i]); node.isValid())
+                        append(PID::phrParts[oldPhrasePart].all()[i + 1], node.getProperty("value"));
+            }
+            loadedTree.removeChild(find(PhrOldId::part), nullptr);
+            for (const char* id : PhrOldId::values)
+                loadedTree.removeChild(find(id), nullptr);
+        }
+        for (const auto& ids : PID::phrParts)
+            for (const char* id : ids.all())
+                patchToLayoutDefault(id);
+
         // Calibration migration: rescale values authored under older DSP full-scales
         // so the session sounds identical under the new ones. Done on the loaded tree
         // BEFORE replaceState so only params actually present in the file are touched
@@ -11022,13 +11202,32 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
         // write no marker at all (endBulkParamLoad, eventLogRecordingActive).
         eventLogGuard.commit({});
 
-        // The phrase motif. A state without one (saved before the phrase
-        // sequencer existed) restores the empty record, which the seed and
-        // the parameters fill, as a reset does.
-        phraseSequencer.setStoredMotif(
-            xml->hasAttribute("phraseMotif")
-                ? phraseMotifFromVar(juce::JSON::parse(xml->getStringAttribute("phraseMotif")))
-                : PhraseModel::Motif {});
+        // The phrase motifs. A state without any (saved before the phrase
+        // sequencer existed) restores the empty records, which the seed and
+        // the parameters fill, as a reset does; the one motif of the one-part
+        // sequencer belongs to the part phr_part named, whatever Part the
+        // motif itself was made for.
+        clearPhraseMotifs();
+        if (oldPhrasePart >= 0)
+        {
+            if (xml->hasAttribute("phraseMotif"))
+                phraseParts.part(oldPhrasePart).setStoredMotif(
+                    phraseMotifFromVar(juce::JSON::parse(xml->getStringAttribute("phraseMotif"))));
+            setPhraseShownPart(oldPhrasePart);
+        }
+        else
+        {
+            const auto motifs = juce::JSON::parse(xml->getStringAttribute("phraseMotifs"));
+            for (int i = 0; i < PhrPart::kCount; ++i)
+                if (const auto motif = motifs.getProperty(PhrPart::kEntries[i].key, {}); motif.isObject())
+                {
+                    phraseParts.part(i).setStoredMotif(phraseMotifFromVar(motif));
+                    phrasePartUsed_[static_cast<size_t>(i)].store(true, std::memory_order_relaxed);
+                }
+            setPhraseShownPart(phrasePartFromKey(xml->getStringAttribute("phraseShownPart")));
+            if (xml->hasAttribute("phraseArpPart"))
+                phraseParts.setArpPart(phrasePartFromKey(xml->getStringAttribute("phraseArpPart")));
+        }
 
         // Modality epoch (v2.5.0+) — restored only on a matching-tag state load, so a
         // foreign/empty blob (guard false) leaves the live epoch untouched rather than
@@ -11233,6 +11432,8 @@ static void phraseMotifBodyFromObject(const juce::DynamicObject& obj, PhraseMode
         }
     }
 }
+
+static int phrasePartFromKey(const juce::String& key) { return choiceFromKey(key, PhrPart::kEntries); }
 
 static juce::var phraseMotifToVar(const PhraseModel::Motif& m)
 {
@@ -12473,10 +12674,25 @@ juce::String T5ynthProcessor::exportJsonPreset() const
 
     root->setProperty("generativeSeq", genSeq.get());
 
-    // Phrase sequencer (docs/PHRASE_SEQ_CONCEPT.md): its parameters and the
-    // stored motif, which is not a parameter.
+    // Phrase sequencer (docs/PHRASE_SEQ_CONCEPT.md): what all parts share, and
+    // each part's own values and motif under "parts". The shown part's stand
+    // beside the shared ones too, under the keys of the one-part sequencer:
+    // v3.2.0-beta.0 reads those and plays that part.
     juce::DynamicObject::Ptr phrase = new juce::DynamicObject();
-    phrase->setProperty("part",      choiceToKey(getInt(PID::phrPart),      PhrPart::kEntries));
+    const int shownPart = getPhraseShownPart();
+    auto writePart = [&](juce::DynamicObject& obj, int part)
+    {
+        const auto& ids = PID::phrParts[part];
+        obj.setProperty("layer",     choiceToKey(getInt(ids.layer), PhrLayer::kEntries));
+        obj.setProperty("slide",     get(ids.slide));
+        obj.setProperty("len",       choiceToKey(getInt(ids.len),   PhrLen::kEntries));
+        obj.setProperty("pulses",    getInt(ids.pulses));
+        obj.setProperty("rotation",  getInt(ids.rotation));
+        obj.setProperty("variation", get(ids.variation));
+        obj.setProperty("evolve",    get(ids.evolve));
+        obj.setProperty("motif",     phraseMotifToVar(phraseParts.part(part).getStoredMotif()));
+    };
+    phrase->setProperty("part",      choiceToKey(shownPart,                 PhrPart::kEntries));
     phrase->setProperty("harmony",   choiceToKey(getInt(PID::phrHarm),      PhrHarm::kEntries));
     phrase->setProperty("chord1",    choiceToKey(getInt(PID::phrChord1),    PhrChord::kEntries));
     phrase->setProperty("chord2",    choiceToKey(getInt(PID::phrChord2),    PhrChord::kEntries));
@@ -12484,16 +12700,22 @@ juce::String T5ynthProcessor::exportJsonPreset() const
     phrase->setProperty("chord4",    choiceToKey(getInt(PID::phrChord4),    PhrChord::kEntries));
     phrase->setProperty("chordRate", choiceToKey(getInt(PID::phrChordRate), PhrChordRate::kEntries));
     phrase->setProperty("ext7",      get(PID::phrExt7) > 0.5f);
-    phrase->setProperty("len",       choiceToKey(getInt(PID::phrLen),       PhrLen::kEntries));
-    phrase->setProperty("pulses",    getInt(PID::phrPulses));
-    phrase->setProperty("rotation",  getInt(PID::phrRotation));
     phrase->setProperty("bars",      choiceToKey(getInt(PID::phrBars),      PhrBars::kEntries));
     phrase->setProperty("form",      choiceToKey(getInt(PID::phrForm),      PhrForm::kEntries));
-    phrase->setProperty("variation", get(PID::phrVariation));
-    phrase->setProperty("evolve",    get(PID::phrEvolve));
-    phrase->setProperty("layer",     choiceToKey(getInt(PID::phrLayer),     PhrLayer::kEntries));
-    phrase->setProperty("slide",     get(PID::phrSlide));
-    phrase->setProperty("motif",     phraseMotifToVar(phraseSequencer.getStoredMotif()));
+    writePart(*phrase, shownPart);
+    juce::DynamicObject::Ptr phraseOwn = new juce::DynamicObject();
+    for (int i = 0; i < PhrPart::kCount; ++i)
+    {
+        if (! isPhrasePartUsed(i))
+            continue;   // never switched on: the reader restores it so
+        juce::DynamicObject::Ptr one = new juce::DynamicObject();
+        one->setProperty("on", get(PID::phrParts[i].on) > 0.5f);
+        writePart(*one, i);
+        phraseOwn->setProperty(PhrPart::kEntries[i].key, one.get());
+    }
+    phrase->setProperty("parts", phraseOwn.get());
+    if (const int arp = phraseParts.getArpPart(); arp >= 0)
+        phrase->setProperty("arpPart", choiceToKey(arp, PhrPart::kEntries));
     root->setProperty("phraseSeq", phrase.get());
 
     // CC bindings — sparse: only write entries that have a param assigned, each with the
@@ -12535,8 +12757,8 @@ void T5ynthProcessor::resetParametersToDefaults()
             param->setValueNotifyingHost(param->getDefaultValue());
     // And like a preset without a phrase block, it replaces the phrase motif
     // with the empty record, which the seed and the parameters fill, and ends
-    // its Undo: the patch before Init does not play on in it.
-    phraseSequencer.setStoredMotif(PhraseModel::Motif {});
+    // its Undo, in every part: the patch before Init does not play on in it.
+    clearPhraseMotifs();
 }
 
 void T5ynthProcessor::importLegacyXmlPreset(const juce::ValueTree& state)
@@ -12548,8 +12770,8 @@ void T5ynthProcessor::importLegacyXmlPreset(const juce::ValueTree& state)
     parameters.replaceState(state);
     // It predates the phrase sequencer too: as a JSON preset without a phrase
     // block, its load sets the phrase parameters to their defaults and the
-    // motif to the empty record, which the seed and the parameters fill.
-    phraseSequencer.setStoredMotif(PhraseModel::Motif {});
+    // motifs to the empty record, which the seed and the parameters fill.
+    clearPhraseMotifs();
 }
 
 bool T5ynthProcessor::importJsonPreset(const juce::String& json)
@@ -13448,48 +13670,72 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
             setParamToLayoutDefault(parameters, PID::seqEngine);
     }
 
-    // ── Phrase sequencer ── (docs/PHRASE_SEQ_CONCEPT.md) Its parameters and
-    // the stored motif, which is not a parameter. A preset without the block
-    // was saved before the phrase sequencer existed: a preset is a full patch,
-    // so it restores the defaults and the empty motif (which the seed and the
+    // ── Phrase sequencer ── (docs/PHRASE_SEQ_CONCEPT.md) What the parts share,
+    // then each part's own values and motif. A preset without the block was
+    // saved before the phrase sequencer existed: a preset is a full patch, so
+    // it restores the defaults and the empty motifs (which the seed and the
     // parameters fill, as a reset does). A .t5seq without it loads on top of
     // the live patch and leaves the phrase sequencer as it is.
+    const auto* ph = root->getProperty("phraseSeq").getDynamicObject();
+    if (ph != nullptr || ! importingSequencePattern)
     {
-        static const char* const kPhraseParams[] = {
-            PID::phrPart, PID::phrHarm, PID::phrChord1, PID::phrChord2, PID::phrChord3, PID::phrChord4,
-            PID::phrChordRate, PID::phrExt7, PID::phrLen, PID::phrPulses, PID::phrRotation, PID::phrBars,
-            PID::phrForm, PID::phrVariation, PID::phrEvolve, PID::phrLayer, PID::phrSlide
-        };
+        // A null object restores the defaults (setParamFromJson).
         const auto toInt = [](const juce::var& v) { return static_cast<float>(static_cast<int>(v)); };
-        if (const auto* ph = root->getProperty("phraseSeq").getDynamicObject())
+        setChoiceParamFromJson(parameters, PID::phrHarm,      ph, "harmony",   PhrHarm::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChord1,    ph, "chord1",    PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChord2,    ph, "chord2",    PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChord3,    ph, "chord3",    PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChord4,    ph, "chord4",    PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChordRate, ph, "chordRate", PhrChordRate::kEntries);
+        setBoolParamFromJson  (parameters, PID::phrExt7,      ph, "ext7");
+        setChoiceParamFromJson(parameters, PID::phrBars,      ph, "bars",      PhrBars::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrForm,      ph, "form",      PhrForm::kEntries);
+
+        // A file without "parts" is the one-part sequencer's (v3.2.0-beta.0):
+        // its values and its motif belong to the part it names, which plays
+        // alone.
+        const int shown = ph != nullptr ? choiceFromKey(ph->getProperty("part").toString(), PhrPart::kEntries)
+                                        : static_cast<int>(PhrPart::Bass);
+        const bool hasParts = ph != nullptr && ph->hasProperty("parts");
+        const auto* parts = hasParts ? ph->getProperty("parts").getDynamicObject() : nullptr;
+        const auto partObject = [&](int i) -> const juce::DynamicObject*
         {
-            setChoiceParamFromJson(parameters, PID::phrPart,      ph, "part",      PhrPart::kEntries);
-            setChoiceParamFromJson(parameters, PID::phrHarm,      ph, "harmony",   PhrHarm::kEntries);
-            setChoiceParamFromJson(parameters, PID::phrChord1,    ph, "chord1",    PhrChord::kEntries);
-            setChoiceParamFromJson(parameters, PID::phrChord2,    ph, "chord2",    PhrChord::kEntries);
-            setChoiceParamFromJson(parameters, PID::phrChord3,    ph, "chord3",    PhrChord::kEntries);
-            setChoiceParamFromJson(parameters, PID::phrChord4,    ph, "chord4",    PhrChord::kEntries);
-            setChoiceParamFromJson(parameters, PID::phrChordRate, ph, "chordRate", PhrChordRate::kEntries);
-            setBoolParamFromJson  (parameters, PID::phrExt7,      ph, "ext7");
-            setChoiceParamFromJson(parameters, PID::phrLen,       ph, "len",       PhrLen::kEntries);
-            setParamFromJson      (parameters, PID::phrPulses,    ph, "pulses",    toInt);
-            setParamFromJson      (parameters, PID::phrRotation,  ph, "rotation",  toInt);
-            setChoiceParamFromJson(parameters, PID::phrBars,      ph, "bars",      PhrBars::kEntries);
-            setChoiceParamFromJson(parameters, PID::phrForm,      ph, "form",      PhrForm::kEntries);
-            setParamFromJson      (parameters, PID::phrVariation, ph, "variation");
-            setParamFromJson      (parameters, PID::phrEvolve,    ph, "evolve");
-            setChoiceParamFromJson(parameters, PID::phrLayer,     ph, "layer",     PhrLayer::kEntries);
-            setParamFromJson      (parameters, PID::phrSlide,     ph, "slide");
-            phraseSequencer.setStoredMotif(ph->hasProperty("motif")
-                                               ? phraseMotifFromVar(ph->getProperty("motif"))
-                                               : PhraseModel::Motif {});
-        }
-        else if (! importingSequencePattern)
+            if (! hasParts) return i == shown ? ph : nullptr;
+            return parts != nullptr ? parts->getProperty(PhrPart::kEntries[i].key).getDynamicObject() : nullptr;
+        };
+        for (int i = 0; i < PhrPart::kCount; ++i)
         {
-            for (const char* id : kPhraseParams)
-                setParamToLayoutDefault(parameters, id);
-            phraseSequencer.setStoredMotif(PhraseModel::Motif {});
+            const auto& ids = PID::phrParts[i];
+            const auto* own = partObject(i);
+            setChoiceParamFromJson(parameters, ids.layer,     own, "layer",     PhrLayer::kEntries);
+            setParamFromJson      (parameters, ids.slide,     own, "slide");
+            setChoiceParamFromJson(parameters, ids.len,       own, "len",       PhrLen::kEntries);
+            setParamFromJson      (parameters, ids.pulses,    own, "pulses",    toInt);
+            setParamFromJson      (parameters, ids.rotation,  own, "rotation",  toInt);
+            setParamFromJson      (parameters, ids.variation, own, "variation");
+            setParamFromJson      (parameters, ids.evolve,    own, "evolve");
+            phraseParts.part(i).setStoredMotif(own != nullptr && own->hasProperty("motif")
+                                                   ? phraseMotifFromVar(own->getProperty("motif"))
+                                                   : PhraseModel::Motif {});
         }
+        // Last, so a part that starts under a running transport starts with
+        // its own values and motif.
+        for (int i = 0; i < PhrPart::kCount; ++i)
+        {
+            // A full preset without the block is the layout's default. A part
+            // left out of "parts" was never switched on.
+            const auto* own = partObject(i);
+            if (ph == nullptr || (hasParts && own != nullptr))
+                setBoolParamFromJson(parameters, PID::phrParts[i].on, own, "on");
+            else
+                setParam(parameters, PID::phrParts[i].on, own != nullptr ? 1.0f : 0.0f);
+            // After the switch: the audio thread marks a part it sees on.
+            phrasePartUsed_[static_cast<size_t>(i)].store(own != nullptr, std::memory_order_relaxed);
+        }
+        setPhraseShownPart(shown);
+        phraseParts.setArpPart(ph != nullptr && ph->hasProperty("arpPart")
+                                   ? choiceFromKey(ph->getProperty("arpPart").toString(), PhrPart::kEntries)
+                                   : -1);
     }
 
     // ── Generative sequencer ──

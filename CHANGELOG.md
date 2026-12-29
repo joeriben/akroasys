@@ -154,6 +154,30 @@ each entry is marked open in the library.
   among them the struck bar, cymbal, organ, flute, brass, strings and supersaw.
   At 1.0 they sound exactly as before.
 
+### Sequencer
+
+- **Phrase: Bass, Riff, Lead and Stab play together.** Each part has its own
+  switch, motif, Len, Pulses, Rot, Slide, Var, Evolve and Layer, so a bass
+  stays as it is while you change the lead over it. Key, octave, harmony, Bars
+  and Form are shared: the parts are in the same bar over the same chord. A
+  click on a part adds it and shows its controls; a click on the framed one
+  switches it off or on. A part used for the first time starts with the line of
+  the part shown before, in its own register; Dice gives it its own. Dice, Keep,
+  Undo and From Step, and the change to Step, take the framed part. The
+  arpeggiator plays one part's line and the others sound on. All parts share the
+  Voice Count, so Mono leaves one voice for all of them.
+- **Phrase: the display shows what plays.** One row per part with the names of
+  its notes, a slide drawn through to the note it reaches, and at the left the
+  bar, the form's letter and the chord in words. The abbreviations under the
+  notes are gone.
+- Changing from Step to Phrase or Gen with the arpeggiator on no longer cuts the
+  arpeggio's note.
+- Presets and sessions with a Phrase part from 3.2.0 play as before. Host
+  automation recorded on that version's Phrase Part, Len, Pulses, Rotation,
+  Variation, Evolve, Layer and Slide is not carried over; each part has its own
+  now. A session saved with this version opens in 3.2.0 with those eight at
+  their defaults.
+
 ### MIDI
 
 - **The standalone tells MIDI devices apart for every controller, not only CC 7
@@ -227,7 +251,9 @@ each entry is marked open in the library.
 - **Session logs hold what was played.** Play and Stop of a replay leave no
   events in a running recording, events at the same instant replay in the order
   they were made, and a log begun after a preset load starts from the sound as
-  it stood at the first note, not as the preset was loaded.
+  it stood at the first note, not as the preset was loaded. A note the
+  arpeggiator takes over from a sequencer ends in the log too; its replay left
+  it sounding.
 
 - **The preset name follows its file.** A failed Save As keeps the old name,
   renaming the loaded preset renames it in the status bar, and deleting it

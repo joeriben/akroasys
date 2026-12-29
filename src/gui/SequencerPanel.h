@@ -216,8 +216,24 @@ private:
         juce::Rectangle<int> frame;   // unified border; empty outside Phrase mode
         std::function<void()> onSelect;   // after the segments follow the parameter
     };
-    PhraseSwitch phrPartSwitch, phrHarmSwitch, phrRateSwitch, phrExtSwitch,
+    PhraseSwitch phrHarmSwitch, phrRateSwitch, phrExtSwitch,
                  phrLenSwitch, phrBarsSwitch;
+    /** A phrase part: filled while it is on, framed while the controls beside
+     *  it are its own. */
+    struct PartButton : juce::TextButton
+    {
+        bool shown = false;
+        void paintButton(juce::Graphics& g, bool over, bool down) override;
+    };
+    std::array<PartButton, PhrPart::kCount> phrPartBtns;
+    juce::Label phrPartTag;
+    /** The part phr*A below are attached to, -1 before the first. */
+    int phrAttachedPart = -1;
+    /** Fill and frame follow the processor; the controls move to the part it
+     *  shows. Every tick and after a click: does nothing when nothing changed. */
+    void refreshPhraseParts();
+    /** Attaches Layer, Slide, Len, Pulses, Rot, Var and Evolve to `part`. */
+    void attachPhrasePart(int part);
     juce::Label phrKeyTag, phrOctTag, phrLayerTag, phrFormTag;
     juce::ComboBox phrLayerBox, phrFormBox;
     static constexpr int kNumChordSlots = 4;
@@ -280,7 +296,7 @@ private:
     std::unique_ptr<SA> strandDomA[kNumExtraStrands];
 
     // Phrase attachments
-    std::unique_ptr<CA> phrPartA, phrHarmA, phrRateA, phrExtA, phrLenA, phrBarsA,
+    std::unique_ptr<CA> phrHarmA, phrRateA, phrExtA, phrLenA, phrBarsA,
                         phrLayerA, phrFormA;
     std::array<std::unique_ptr<CA>, kNumChordSlots> phrChordA;
     std::unique_ptr<SA> phrSlideA, phrPulsesA, phrRotationA, phrVariationA, phrEvolveA;

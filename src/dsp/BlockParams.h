@@ -399,7 +399,6 @@ namespace PID {
     static constexpr const char* scaleType        = "scale_type";
 
     // ── Phrase sequencer (docs/PHRASE_SEQ_CONCEPT.md) ──
-    static constexpr const char* phrPart          = "phr_part";
     static constexpr const char* phrHarm          = "phr_harm";
     static constexpr const char* phrChord1        = "phr_chord1";
     static constexpr const char* phrChord2        = "phr_chord2";
@@ -407,15 +406,33 @@ namespace PID {
     static constexpr const char* phrChord4        = "phr_chord4";
     static constexpr const char* phrChordRate     = "phr_chord_rate";
     static constexpr const char* phrExt7          = "phr_ext7";
-    static constexpr const char* phrLen           = "phr_len";
-    static constexpr const char* phrPulses        = "phr_pulses";
-    static constexpr const char* phrRotation      = "phr_rotation";
     static constexpr const char* phrBars          = "phr_bars";
     static constexpr const char* phrForm          = "phr_form";
-    static constexpr const char* phrVariation     = "phr_variation";
-    static constexpr const char* phrEvolve        = "phr_evolve";
-    static constexpr const char* phrLayer         = "phr_layer";
-    static constexpr const char* phrSlide         = "phr_slide";
+    // What each part has of its own, in PhrPart order. Until v3.2.0-beta.0 one
+    // part played at a time and these were single parameters: PhrOldId.
+    struct PhrPartIds {
+        const char* on;        const char* layer;
+        const char* slide;     const char* len;
+        const char* pulses;    const char* rotation;
+        const char* variation; const char* evolve;
+
+        constexpr std::array<const char*, 8> all() const
+        {
+            return { on, layer, slide, len, pulses, rotation, variation, evolve };
+        }
+    };
+    static_assert(sizeof(PhrPartIds) == 8 * sizeof(const char*),
+                  "PhrPartIds gained a field - add it to all().");
+    static constexpr PhrPartIds phrParts[] = {
+        { "phr_bass_on", "phr_bass_layer", "phr_bass_slide", "phr_bass_len",
+          "phr_bass_pulses", "phr_bass_rotation", "phr_bass_variation", "phr_bass_evolve" },
+        { "phr_riff_on", "phr_riff_layer", "phr_riff_slide", "phr_riff_len",
+          "phr_riff_pulses", "phr_riff_rotation", "phr_riff_variation", "phr_riff_evolve" },
+        { "phr_lead_on", "phr_lead_layer", "phr_lead_slide", "phr_lead_len",
+          "phr_lead_pulses", "phr_lead_rotation", "phr_lead_variation", "phr_lead_evolve" },
+        { "phr_stab_on", "phr_stab_layer", "phr_stab_slide", "phr_stab_len",
+          "phr_stab_pulses", "phr_stab_rotation", "phr_stab_variation", "phr_stab_evolve" }
+    };
 
     // ── Polyphonic generative sequencer — shared pitch field ──
     static constexpr const char* genFieldMode     = "gen_field_mode";
@@ -1985,6 +2002,21 @@ namespace PhrPart {
     };
     static constexpr int kCount = sizeof(kEntries) / sizeof(kEntries[0]);
     static_assert(Stab + 1 == kCount, "PhrPart out of sync.");
+    static_assert(sizeof(PID::phrParts) / sizeof(PID::phrParts[0]) == kCount,
+                  "PID::phrParts and PhrPart are out of sync.");
+}
+
+// The one-part Phrase sequencer's own ids (v3.2.0-beta.0), read in the sessions
+// it saved: the part chosen, and what PID::phrParts has per part now, in the
+// order of PhrPartIds::all() from `layer` on.
+namespace PhrOldId {
+    static constexpr const char* part = "phr_part";
+    static constexpr const char* values[] = {
+        "phr_layer", "phr_slide", "phr_len", "phr_pulses",
+        "phr_rotation", "phr_variation", "phr_evolve"
+    };
+    static_assert(sizeof(values) / sizeof(values[0]) + 1 == PID::phrParts[0].all().size(),
+                  "PhrOldId and PhrPartIds are out of sync.");
 }
 
 namespace PhrHarm {

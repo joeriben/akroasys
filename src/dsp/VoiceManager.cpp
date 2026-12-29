@@ -171,7 +171,7 @@ void VoiceManager::noteOn(int note, float velocity, bool isBind, float glideMs,
                            bool lfo1TrigMode, bool lfo2TrigMode, bool lfo3TrigMode,
                            int sourceId, float pan, int mpeChannel)
 {
-    sourceId = sourceId >= 0 ? juce::jlimit(0, 15, sourceId) : -1;
+    sourceId = sourceId >= 0 ? juce::jlimit(0, StrandId::Max, sourceId) : -1;
     pan = juce::jlimit(-1.0f, 1.0f, pan);
 
     // Origin is explicit: mpeChannel 1-16 = external controller note (tracked so
@@ -483,7 +483,7 @@ void VoiceManager::noteOn(int note, float velocity, bool isBind, float glideMs,
 
 void VoiceManager::noteOff(int note, int sourceId, bool forceRelease, int mpeChannel)
 {
-    sourceId = sourceId >= 0 ? juce::jlimit(0, 15, sourceId) : -1;
+    sourceId = sourceId >= 0 ? juce::jlimit(0, StrandId::Max, sourceId) : -1;
     // An external note-off names its member channel: the same pitch held on two
     // of them is two notes -- an MPE controller does exactly that when a second
     // finger lands on a key another finger is already holding, or when a
@@ -547,13 +547,13 @@ void VoiceManager::noteOff(int note, int sourceId, bool forceRelease, int mpeCha
             // that freeze.
             voiceExprChannel_[static_cast<size_t>(i)] = 0;
             const bool heldBySostenuto = ! forceRelease
-                                      && sourceId < 0
+                                      && StrandId::followsPedals(sourceId)
                                       && sostenutoPedalDown
                                       && sostenutoVoice[static_cast<size_t>(i)];
             if (heldBySostenuto)
                 sostenutoReleasedVoice[static_cast<size_t>(i)] = true;
 
-            if (! forceRelease && sourceId < 0 && sustainPedalDown)
+            if (! forceRelease && StrandId::followsPedals(sourceId) && sustainPedalDown)
             {
                 sustainedVoice[static_cast<size_t>(i)] = true;
                 continue;
@@ -645,8 +645,8 @@ void VoiceManager::allNotesOff(bool cutSound)
         //
         // "The same steps" is exact for an external key and for the machine's
         // own notes. It is NOT exact for the computer keyboard: noteOff gates
-        // both pedal branches on sourceId < 0 and the computer keyboard passes
-        // 15, so a real key-up there goes straight through the damper while
+        // both pedal branches on StrandId::followsPedals, which leaves the
+        // computer keyboard's 15 out, so a real key-up there goes straight through the damper while
         // this holds it. Measured, damper down: key-up 0 voices held, CC 123 1.
         // The odd one out is the key-up -- a damper should hold those notes --
         // so this is left as it is and the gap is recorded where it belongs.
@@ -753,7 +753,7 @@ void VoiceManager::setSostenutoPedal(bool down)
         for (int i = 0; i < MAX_VOICES; ++i)
         {
             auto& v = voices[static_cast<size_t>(i)];
-            const bool manualVoice = voiceSourceId[static_cast<size_t>(i)] < 0;
+            const bool manualVoice = StrandId::followsPedals(voiceSourceId[static_cast<size_t>(i)]);
             sostenutoVoice[static_cast<size_t>(i)] = manualVoice && v.isActive() && !v.isReleasing();
             sostenutoReleasedVoice[static_cast<size_t>(i)] = false;
         }
@@ -818,7 +818,7 @@ void VoiceManager::setPolyPressure(int note, float pressure, int sourceId)
     if (keyDownChannels_[static_cast<size_t>(note)] == 0
         || bufferedPress_[static_cast<size_t>(note)])
         return;
-    sourceId = sourceId >= 0 ? juce::jlimit(0, 15, sourceId) : -1;
+    sourceId = sourceId >= 0 ? juce::jlimit(0, StrandId::Max, sourceId) : -1;
     polyPressureByNote[static_cast<size_t>(note)] = juce::jlimit(0.0f, 1.0f, pressure);
 
     for (int i = 0; i < MAX_VOICES; ++i)

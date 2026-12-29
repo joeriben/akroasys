@@ -23,7 +23,7 @@
 #include "dsp/GeneratedPitch.h"
 #include "sequencer/StepSequencer.h"
 #include "sequencer/GenerativeSequencer.h"
-#include "sequencer/PhraseSequencer.h"
+#include "sequencer/PhraseParts.h"
 #include "sequencer/Arpeggiator.h"
 #include "inference/PipeInference.h"
 #include "eventlog/EventLog.h"
@@ -712,13 +712,29 @@ public:
     T5ynthGenerativeSequencer& getGenerativeSequencer() { return generativeSequencer; }
     /** GUI reads only: the *ForGui atomics and readView(). The stored-motif
      *  actions go through phraseDice / phraseKeep / ... below. */
-    const T5ynthPhraseSequencer& getPhraseSequencer() const { return phraseSequencer; }
-    /** The phrase parameters as the model reads them. Any thread: it reads
-     *  the parameters' atomics (the phrase view reads the chord strip's). */
-    PhraseModel::Config phraseConfigFromParams() const;
+    const T5ynthPhraseSequencer& getPhraseSequencer(int part) const { return phraseParts.part(part); }
+    /** The part the panel shows. */
+    const T5ynthPhraseSequencer& getPhraseSequencer() const { return phraseParts.part(getPhraseShownPart()); }
+    /** A part's phrase parameters as the model reads them. Any thread: it
+     *  reads the parameters' atomics. */
+    PhraseModel::Config phraseConfigFromParams(int part) const;
+    bool isPhrasePartOn(int part) const;
 
-    // Phrase sequencer actions (message thread; docs/PHRASE_SEQ_CONCEPT.md §3.8).
-    /** New seed, new motif for the current Part / grid / Pulses / Rotation. */
+    /** The phrase part (PhrPart) whose own values the panel shows; Dice, Keep,
+     *  Undo, From Step and Phrase -> Step act on it. Not a parameter: showing
+     *  another part changes nothing that sounds. Any thread. */
+    int getPhraseShownPart() const { return phraseShownPart_.load(std::memory_order_relaxed); }
+    void setPhraseShownPart(int part)
+    {
+        phraseShownPart_.store(juce::jlimit(0, PhrPart::kCount - 1, part), std::memory_order_relaxed);
+    }
+    /** A click on a part (message thread). Another part: shows it, and
+     *  switches it on if it is off. The shown one: switches it off or on. */
+    void phrasePartClicked(int part);
+
+    // Phrase sequencer actions (message thread; docs/PHRASE_SEQ_CONCEPT.md §3.8),
+    // on the shown part.
+    /** New seed, new motif for the part's grid / Pulses / Rotation. */
     void phraseDice();
     /** Stores the motif heard now, so the evolved motif stays as it is. */
     void phraseKeep();
@@ -728,7 +744,7 @@ public:
     bool phraseFromSteps();
     /** One level: the motif before the last Dice / Keep / From Step. */
     bool phraseUndo();
-    bool canPhraseUndo() const { return phraseSequencer.canUndo(); }
+    bool canPhraseUndo() const { return getPhraseSequencer().canUndo(); }
     T5ynthArpeggiator& getArpeggiator() { return arpeggiator; }
     bool assignSequencerOneShotFromCurrentRegion(int step, int slot);
     bool assignSequencerOneShotFromRegion(int step, int slot, float regionStart, float regionEnd);
@@ -1598,7 +1614,18 @@ private:
     // Sequencer
     T5ynthStepSequencer stepSequencer;
     T5ynthGenerativeSequencer generativeSequencer;
-    T5ynthPhraseSequencer phraseSequencer;
+    T5ynthPhraseParts phraseParts;
+    std::atomic<int> phraseShownPart_ { PhrPart::Bass };
+    int phraseArpPart_ = -1;   // audio thread: the part the arp has now, -1 none
+    T5ynthPhraseParts::Settings phraseSettingsFromParams() const;
+    // A part that was never switched on takes over the shown one's line when it
+    // first is (phrasePartClicked). Saved: presets and states leave it out.
+    std::array<std::atomic<bool>, PhrPart::kCount> phrasePartUsed_ {};
+    /** On, switched on before, or set to anything of its own. */
+    bool isPhrasePartUsed(int part) const;
+    /** All parts to the empty motif and unused, Bass shown, the arp's part
+     *  forgotten. */
+    void clearPhraseMotifs();
     T5ynthArpeggiator arpeggiator;
     // The engine processBlock runs (SeqEngine::Step / Phrase / Gen); follows
     // PID::seqEngine at the next block. Audio thread.
@@ -2233,16 +2260,20 @@ private:
             && ! replayTransportActive_.load(std::memory_order_relaxed);
     }
 
+    /** The strand of the running sequencer's lead line, the one the arp takes. */
+    int arpLeadStrand() const;
+    /** Applies the note-offs of internalNoteEvents_[from..) to the voices at
+     *  once, forced, logs them and takes them out of the stream. */
+    void endVoicesNow(size_t from, NoteEventLogEntry::Source source);
+
     // skipLeadForArp: when the seq-drives-arp path is about to erase() the lead
     // strand's events out of internalNoteEvents_ (see the arp-lead-extraction
     // block in processBlock), skip logging those same events here instead of
     // logging them AND the arp notes derived from them — the original never
     // reaches voiceManager directly, so counting both would double the note in
-    // the log. Mirrors that erase's own predicate exactly; genModeForSkip
-    // selects strandId==0 (GenSeq) vs strandId<0 (StepSeq), matching genMode
-    // there.
+    // the log. Mirrors that erase's own predicate exactly (arpLeadStrand).
     void logInternalNoteEventsFrom(size_t startIndex, NoteEventLogEntry::Source source,
-                                   bool skipLeadForArp = false, bool genModeForSkip = false);
+                                   bool skipLeadForArp = false);
     void logExternalNoteEvent(bool noteOn, int note, float velocity, int channel, int sampleOffsetInBlock);
     void parameterChanged(const juce::String& parameterID, float newValue) override;
 

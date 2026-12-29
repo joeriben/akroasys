@@ -307,8 +307,10 @@ static const Case kCases[] = {
     { "generativeSeq/strand2", "fixRotation", PID::gen2FixRotation },
     { "generativeSeq/strand2", "fixMutation", PID::gen2FixMutation },
 
-    // phrase sequencer (the motif is not a parameter: sub-test 5)
-    { "phraseSeq", "part",      PID::phrPart },
+    // phrase sequencer (the motifs are not parameters: sub-test 5): what the
+    // parts share, each part's own under "parts", and, in a file without
+    // "parts" (the one-part sequencer's), the named part's beside the shared
+    // ones: the path "phraseSeq@one" stands for that shape.
     { "phraseSeq", "harmony",   PID::phrHarm },
     { "phraseSeq", "chord1",    PID::phrChord1 },
     { "phraseSeq", "chord2",    PID::phrChord2 },
@@ -316,22 +318,60 @@ static const Case kCases[] = {
     { "phraseSeq", "chord4",    PID::phrChord4 },
     { "phraseSeq", "chordRate", PID::phrChordRate },
     { "phraseSeq", "ext7",      PID::phrExt7 },
-    { "phraseSeq", "len",       PID::phrLen },
-    { "phraseSeq", "pulses",    PID::phrPulses },
-    { "phraseSeq", "rotation",  PID::phrRotation },
     { "phraseSeq", "bars",      PID::phrBars },
     { "phraseSeq", "form",      PID::phrForm },
-    { "phraseSeq", "variation", PID::phrVariation },
-    { "phraseSeq", "evolve",    PID::phrEvolve },
-    { "phraseSeq", "layer",     PID::phrLayer },
-    { "phraseSeq", "slide",     PID::phrSlide },
+    { "phraseSeq/parts/bass", "on",        PID::phrParts[0].on },
+    { "phraseSeq/parts/bass", "layer",     PID::phrParts[0].layer },
+    { "phraseSeq/parts/bass", "slide",     PID::phrParts[0].slide },
+    { "phraseSeq/parts/bass", "len",       PID::phrParts[0].len },
+    { "phraseSeq/parts/bass", "pulses",    PID::phrParts[0].pulses },
+    { "phraseSeq/parts/bass", "rotation",  PID::phrParts[0].rotation },
+    { "phraseSeq/parts/bass", "variation", PID::phrParts[0].variation },
+    { "phraseSeq/parts/bass", "evolve",    PID::phrParts[0].evolve },
+    { "phraseSeq/parts/riff", "on",        PID::phrParts[1].on },
+    { "phraseSeq/parts/riff", "layer",     PID::phrParts[1].layer },
+    { "phraseSeq/parts/riff", "slide",     PID::phrParts[1].slide },
+    { "phraseSeq/parts/riff", "len",       PID::phrParts[1].len },
+    { "phraseSeq/parts/riff", "pulses",    PID::phrParts[1].pulses },
+    { "phraseSeq/parts/riff", "rotation",  PID::phrParts[1].rotation },
+    { "phraseSeq/parts/riff", "variation", PID::phrParts[1].variation },
+    { "phraseSeq/parts/riff", "evolve",    PID::phrParts[1].evolve },
+    { "phraseSeq/parts/lead", "on",        PID::phrParts[2].on },
+    { "phraseSeq/parts/lead", "layer",     PID::phrParts[2].layer },
+    { "phraseSeq/parts/lead", "slide",     PID::phrParts[2].slide },
+    { "phraseSeq/parts/lead", "len",       PID::phrParts[2].len },
+    { "phraseSeq/parts/lead", "pulses",    PID::phrParts[2].pulses },
+    { "phraseSeq/parts/lead", "rotation",  PID::phrParts[2].rotation },
+    { "phraseSeq/parts/lead", "variation", PID::phrParts[2].variation },
+    { "phraseSeq/parts/lead", "evolve",    PID::phrParts[2].evolve },
+    { "phraseSeq/parts/stab", "on",        PID::phrParts[3].on },
+    { "phraseSeq/parts/stab", "layer",     PID::phrParts[3].layer },
+    { "phraseSeq/parts/stab", "slide",     PID::phrParts[3].slide },
+    { "phraseSeq/parts/stab", "len",       PID::phrParts[3].len },
+    { "phraseSeq/parts/stab", "pulses",    PID::phrParts[3].pulses },
+    { "phraseSeq/parts/stab", "rotation",  PID::phrParts[3].rotation },
+    { "phraseSeq/parts/stab", "variation", PID::phrParts[3].variation },
+    { "phraseSeq/parts/stab", "evolve",    PID::phrParts[3].evolve },
+    { "phraseSeq@one", "layer",     PID::phrParts[0].layer },
+    { "phraseSeq@one", "slide",     PID::phrParts[0].slide },
+    { "phraseSeq@one", "len",       PID::phrParts[0].len },
+    { "phraseSeq@one", "pulses",    PID::phrParts[0].pulses },
+    { "phraseSeq@one", "rotation",  PID::phrParts[0].rotation },
+    { "phraseSeq@one", "variation", PID::phrParts[0].variation },
+    { "phraseSeq@one", "evolve",    PID::phrParts[0].evolve },
 };
 
-static const char* const kPhraseParams[] = {
-    PID::phrPart, PID::phrHarm, PID::phrChord1, PID::phrChord2, PID::phrChord3, PID::phrChord4,
-    PID::phrChordRate, PID::phrExt7, PID::phrLen, PID::phrPulses, PID::phrRotation, PID::phrBars,
-    PID::phrForm, PID::phrVariation, PID::phrEvolve, PID::phrLayer, PID::phrSlide
-};
+// Every phrase parameter: the shared ones and each part's eight.
+static const std::vector<const char*> kPhraseParams = []
+{
+    std::vector<const char*> v {
+        PID::phrHarm, PID::phrChord1, PID::phrChord2, PID::phrChord3, PID::phrChord4,
+        PID::phrChordRate, PID::phrExt7, PID::phrBars, PID::phrForm };
+    for (const auto& ids : PID::phrParts)
+        for (const char* id : ids.all())
+            v.push_back (id);
+    return v;
+}();
 
 static void setPlain (T5ynthProcessor& p, const char* pid, float plain)
 {
@@ -485,8 +525,26 @@ int main()
     {
         const auto& c = kCases[ci];
         // ── 1. the key is REMOVED ──
-        auto parsed = juce::JSON::parse (fullJson);
-        auto* target = resolvePath (parsed, c.path);
+        // "phraseSeq@one": the same export as the one-part sequencer wrote it.
+        juce::String full = fullJson;
+        juce::String path = c.path;
+        if (path == "phraseSeq@one")
+        {
+            auto one = juce::JSON::parse (fullJson);
+            if (auto* ph = resolvePath (one, "phraseSeq"))
+            {
+                if (ph->getProperty ("part").toString() != PhrPart::kEntries[PhrPart::Bass].key)
+                {
+                    std::printf ("  FAIL: the export does not show Bass, the one-part cases mean Bass\n");
+                    ++failures;
+                }
+                ph->removeProperty ("parts");
+            }
+            full = juce::JSON::toString (one, true);
+            path = "phraseSeq";
+        }
+        auto parsed = juce::JSON::parse (full);
+        auto* target = resolvePath (parsed, path);
         if (target == nullptr)
         {
             std::printf ("  FAIL: %s/%s — path does not resolve in the export\n", c.path, c.key);
@@ -539,7 +597,7 @@ int main()
         // which is the off-default value the export was taken at, not the
         // layout default. This is what fails if a guard defaults unconditionally.
         setParamToLayoutDefaultFor (proc, c.pid);
-        proc.importJsonPreset (fullJson);
+        proc.importJsonPreset (full);
         ++completeChecked;
         if (std::abs (normOf (proc, c.pid) - saved[ci]) > 1.0e-4f)
         {
@@ -662,17 +720,20 @@ int main()
         }
     }
 
-    // ── 5. the phraseSeq block and the stored motif ──
+    // ── 5. the phraseSeq block and the stored motifs ──
     {
         const auto phraseDecoys = [&proc]
         {
             for (const char* id : kPhraseParams)
                 setNorm (proc, id, decoyNormFor (proc, id));
         };
-        const auto withMotif = [&fullJson] (const juce::var& motif)
+        // Every motif below is one part's: `part` under "parts".
+        int part = 0;
+        const auto partPath = [&part] { return juce::String ("phraseSeq/parts/") + PhrPart::kEntries[part].key; };
+        const auto withMotif = [&fullJson, &partPath] (const juce::var& motif)
         {
             auto parsed = juce::JSON::parse (fullJson);
-            if (auto* ph = resolvePath (parsed, "phraseSeq"))
+            if (auto* ph = resolvePath (parsed, partPath()))
                 ph->setProperty ("motif", motif);
             return juce::JSON::toString (parsed, true);
         };
@@ -692,8 +753,11 @@ int main()
                 pat->setProperty (key, root->getProperty (key));
             return juce::JSON::toString (juce::var (pat.get()), true);
         };
-        const auto stored = [&proc] { return proc.getPhraseSequencer().getStoredMotif(); };
+        const auto stored = [&proc, &part] { return proc.getPhraseSequencer (part).getStoredMotif(); };
         const PhraseModel::Motif probe = probeMotif();
+
+        for (part = 0; part < PhrPart::kCount; ++part)
+        {
 
         // a. The reader, held to the format.
         proc.importJsonPreset (withMotif (motifJson (probe)));
@@ -706,7 +770,7 @@ int main()
         // b. Writer and reader: what the export writes loads back as it was.
         {
             auto parsed = juce::JSON::parse (proc.exportJsonPreset());
-            auto* ph = resolvePath (parsed, "phraseSeq");
+            auto* ph = resolvePath (parsed, partPath());
             const juce::var exported = ph != nullptr ? ph->getProperty ("motif") : juce::var();
             proc.importJsonPreset (withoutPhrase (false));
             proc.importJsonPreset (withMotif (exported));
@@ -754,7 +818,7 @@ int main()
         proc.importJsonPreset (withMotif (motifJson (probe)));
         {
             auto parsed = juce::JSON::parse (fullJson);
-            if (auto* ph = resolvePath (parsed, "phraseSeq"))
+            if (auto* ph = resolvePath (parsed, partPath()))
                 ph->removeProperty ("motif");
             proc.importJsonPreset (juce::JSON::toString (parsed, true));
             if (! sameMotif (stored(), PhraseModel::Motif {}))
@@ -787,7 +851,7 @@ int main()
             m.getDynamicObject()->setProperty ("origin", "next");
             proc.importJsonPreset (withMotif (m));
             auto parsed = juce::JSON::parse (proc.exportJsonPreset());
-            auto* ph = resolvePath (parsed, "phraseSeq");
+            auto* ph = resolvePath (parsed, partPath());
             const auto* mo = ph != nullptr ? ph->getProperty ("motif").getDynamicObject() : nullptr;
             if (stored().origin != PhraseModel::kOriginAtNextEntry || mo == nullptr
                 || mo->getProperty ("origin").toString() != "next")
@@ -795,6 +859,29 @@ int main()
                 std::printf ("  FAIL: origin \"next\" did not survive a round trip\n");
                 ++failures;
             }
+        }
+        }
+
+        // h. The one-part sequencer's file: its motif beside the shared keys,
+        //    read into the part it names.
+        for (part = 0; part < PhrPart::kCount; ++part)
+        {
+            auto parsed = juce::JSON::parse (fullJson);
+            if (auto* ph = resolvePath (parsed, "phraseSeq"))
+            {
+                ph->removeProperty ("parts");
+                ph->setProperty ("part", PhrPart::kEntries[part].key);
+                ph->setProperty ("motif", motifJson (probe));
+            }
+            proc.importJsonPreset (juce::JSON::toString (parsed, true));
+            for (int i = 0; i < PhrPart::kCount; ++i)
+                if (! sameMotif (proc.getPhraseSequencer (i).getStoredMotif(),
+                                 i == part ? probe : PhraseModel::Motif {}))
+                {
+                    std::printf ("  FAIL: one-part file naming %s: wrong motif in part %d\n",
+                                 PhrPart::kEntries[part].key, i);
+                    ++failures;
+                }
         }
     }
 

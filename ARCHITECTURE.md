@@ -77,9 +77,10 @@ t5ynth/
 - **`src/inference/`** — `PipeInference.{h,cpp}` only. C++ side of the IPC to
   Python. See §7.
 - **`src/sequencer/`** — `StepSequencer`, `Arpeggiator`,
-  `PhraseSequencer` + `PhraseModel` (motif, harmony and form for
-  conventional lines, `docs/PHRASE_SEQ_CONCEPT.md`; the model is pure and
-  runs in `tools/phrase_seq_print.cpp` without JUCE),
+  `PhraseParts` with four `PhraseSequencer`s on one clock (Bass, Riff,
+  Lead, Stab) + `PhraseModel` (motif, harmony and form for conventional
+  lines, `docs/PHRASE_SEQ_CONCEPT.md`; model and sequencer are JUCE-free and
+  run in `tools/phrase_seq_print.cpp`),
   `GenerativeSequencer` (Euclidean + scale-quantized note generator).
   The three sequencers share one transport (`seq_running`); `seq_engine`
   (Step / Phrase / Gen) picks which one plays. Driven from `processBlock`
@@ -103,7 +104,7 @@ the plugin instance:
 - the DSP pipeline (`voiceManager`, `masterOsc`, `masterSampler`, two global
   `LFO`s, `driftLfo`, `postFilter`, `delay`, `reverb`, `algoReverb`,
   `limiter`);
-- the sequencers (`stepSequencer`, `phraseSequencer`, `generativeSequencer`)
+- the sequencers (`stepSequencer`, `phraseParts`, `generativeSequencer`)
   and the `arpeggiator`;
 - the `PipeInference pipeInference` client that manages the Python
   subprocess;
@@ -168,12 +169,14 @@ Resets the master oscillator, sampler, and voice manager.
 forced to `0` so sessions never auto-start audio on restore. The engine
 choice `seq_engine` is not a transport and stays as saved; a state from
 before it carries the bool `gen_seq_running`, which the restore migrates
-(on → Gen, off → Step). The phrase sequencer's stored motif is not a
-parameter and travels as the XML attribute `phraseMotif` (JSON, the format
-of `docs/PRESET_FORMAT.md` §3.4).
+(on → Gen, off → Step). A state from when one Phrase part played at a time
+carries `phr_part` and one set of values, which the restore gives to that
+part. The phrase parts' stored motifs are not parameters and travel as the
+XML attribute `phraseMotifs` (JSON, one motif per part in the format of
+`docs/PRESET_FORMAT.md` §3.4), beside `phraseShownPart` and `phraseArpPart`.
 
 Beyond APVTS, the session state carries only a few XML attributes like that
-one (MIDI output and clock settings, the phrase motif, the Csound orchestra
+one (MIDI output and clock settings, the phrase motifs, the Csound orchestra
 in LRO mode). Prompts, seed, generated audio, axes slot state, and prompt
 embeddings live outside APVTS and are persisted separately via the .t5p
 preset format (§8).

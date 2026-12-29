@@ -714,8 +714,9 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
     styleSwitchButton(modePhraseBtn, kSeqFill);
     styleSwitchButton(modeGenBtn,    kSeqFill);
     modeStepBtn.setTooltip("Step mode: hand-edit the note grid. Double-click to arm step recording (capture incoming MIDI into steps).");
-    modePhraseBtn.setTooltip("Phrase mode: a bass line, riff, lead or stab in a key, over chords, "
-                             "repeating in 4/8/16-bar phrases that vary at the phrase end");
+    modePhraseBtn.setTooltip("Phrase mode: bass line, riff, lead and stabs in a key, over chords, "
+                             "repeating in 4/8/16-bar phrases that vary at the phrase end. "
+                             "Going on to Step takes the framed part's bar along");
     modeGenBtn.setTooltip("Gen mode: generative Euclidean/Turing-machine sequencer");
     for (auto* b : { &modeStepBtn, &modePhraseBtn, &modeGenBtn })
     {
@@ -998,11 +999,11 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
     genScaleTypeA = std::make_unique<CA>(apvts, PID::scaleType, genScaleTypeBox);
 
     // ── Phrase mode controls (docs/PHRASE_SEQ_CONCEPT.md §4) ──
-    // Three rows in the order of the use case: what (Part), in which key and
-    // octave, over which harmony, in which rhythm, and how it unfolds over
-    // the phrase. Dark green like Gen: generated, not hand-written. The chord
-    // and Layer combos are built before the switches whose onSelect
-    // relabels them, since an attachment selects at construction.
+    // Three rows: the parts and what the shown one has of its own; key, octave
+    // and phrase, which all parts share, and the motif actions; the harmony.
+    // Dark green like Gen: generated, not hand-written. The chord combos are
+    // built before the switches whose onSelect relabels them, since an
+    // attachment selects at construction.
     {
         static_assert(std::size(kPhraseChordPIDs) == kNumChordSlots);
         const auto chordItems = choiceLabels(PhrChord::kEntries);   // relabelled per scale
@@ -1024,7 +1025,6 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
                                "the B parts of the form");
         phrLayerBox.onChange = [this] { refreshPhraseLayerItems(); };
         addAndMakeVisible(phrLayerBox);
-        phrLayerA = std::make_unique<CA>(apvts, PID::phrLayer, phrLayerBox);
 
         phrFormBox.addItemList(choiceLabels(PhrForm::kEntries), 1);
         styleSeqCombo(phrFormBox);
@@ -1033,10 +1033,19 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
         addAndMakeVisible(phrFormBox);
         phrFormA = std::make_unique<CA>(apvts, PID::phrForm, phrFormBox);
 
-        setupPhraseSwitch(phrPartSwitch, "Part", choiceLabels(PhrPart::kEntries), 2020,
-            "What the phrase plays: a Bass, Riff or Lead line, or Stab chords on every pulse");
-        phrPartSwitch.onSelect = [this] { refreshPhraseLayerItems(); };
-        phrPartA = std::make_unique<CA>(apvts, PID::phrPart, phrPartSwitch.hidden);
+        styleTag(phrPartTag, "Part");
+        addAndMakeVisible(phrPartTag);
+        for (int i = 0; i < PhrPart::kCount; ++i)
+        {
+            auto& b = phrPartBtns[static_cast<size_t>(i)];
+            b.setButtonText(PhrPart::kEntries[i].label);
+            styleSwitchButton(b, kSeqFill);
+            b.setTooltip("Bass, Riff and Lead are lines, Stab plays chords; the filled ones play "
+                         "together. Click one to add it and show its settings; click the framed "
+                         "one to switch it off or on. All parts share the Voice Count");
+            b.onClick = [this, i] { processorRef.phrasePartClicked(i); refreshPhraseParts(); };
+            addAndMakeVisible(b);
+        }
 
         setupPhraseSwitch(phrHarmSwitch, "Harm", choiceLabels(PhrHarm::kEntries), 2021,
             "Where the chord comes from: Pedal (the tonic throughout), Keys (held keys set it and "
@@ -1056,7 +1065,6 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
 
         setupPhraseSwitch(phrLenSwitch, "Len", choiceLabels(PhrLen::kEntries), 2024,
             "Motif length in bars");
-        phrLenA = std::make_unique<CA>(apvts, PID::phrLen, phrLenSwitch.hidden);
 
         setupPhraseSwitch(phrBarsSwitch, "Bars", choiceLabels(PhrBars::kEntries), 2025,
             "Phrase length in bars; the form divides it into quarters");
@@ -1068,27 +1076,24 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
         styleTag(phrFormTag, "Form");   addAndMakeVisible(phrFormTag);
 
         auto pct = [](double v) { return juce::String(juce::roundToInt(v * 100.0)) + "%"; };
-        auto makeRow = [&](std::unique_ptr<SliderRow>& row, std::unique_ptr<SA>& attachment,
-                           const char* name, const char* pid,
+        auto makeRow = [&](std::unique_ptr<SliderRow>& row, const char* name,
                            std::function<juce::String(double)> format, const juce::String& tip)
         {
             row = std::make_unique<SliderRow>(name, std::move(format), kSeqFill);
             row->setInlineLabel(true);
             row->getSlider().setTooltip(tip);
             addAndMakeVisible(*row);
-            attachment = std::make_unique<SA>(apvts, pid, row->getSlider());
-            row->updateValue();
         };
-        makeRow(phrSlideRow, phrSlideA, "Slide", PID::phrSlide, pct,
+        makeRow(phrSlideRow, "Slide", pct,
                 "Chance that a passing or approach note glides into the head after it");
-        makeRow(phrPulsesRow, phrPulsesA, "Pulses", PID::phrPulses, intFmt,
+        makeRow(phrPulsesRow, "Pulses", intFmt,
                 "Onsets in the motif, spread evenly over its steps");
-        makeRow(phrRotationRow, phrRotationA, "Rot", PID::phrRotation, intFmt,
+        makeRow(phrRotationRow, "Rot", intFmt,
                 "Rotates the motif's rhythm by steps");
-        makeRow(phrVariationRow, phrVariationA, "Var", PID::phrVariation, pct,
+        makeRow(phrVariationRow, "Var", pct,
                 "How much the B parts and each phrase's last bar vary: re-pitch, lift, fill, "
                 "ratchet, drop, added in that order");
-        makeRow(phrEvolveRow, phrEvolveA, "Evolve", PID::phrEvolve, pct,
+        makeRow(phrEvolveRow, "Evolve", pct,
                 "How many motif steps change their note at each phrase boundary; the rhythm "
                 "stays. 0 is a locked loop");
 
@@ -1099,25 +1104,24 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
             b.setTooltip(tip);
             addAndMakeVisible(b);
         };
-        styleAction(phrDiceBtn, "A new motif from a new seed, for the current Part, Len, Pulses and Rot");
-        styleAction(phrKeepBtn, "Keep the motif as it plays now (evolved) as the stored motif");
-        styleAction(phrUndoBtn, "Back to the motif before the last Dice, Keep or From Step; "
+        styleAction(phrDiceBtn, "A new motif for the framed part, from a new seed, for its Len, Pulses and Rot");
+        styleAction(phrKeepBtn, "Keep the framed part's motif as it plays now (evolved) as its stored motif");
+        styleAction(phrUndoBtn, "Back to the framed part's motif before its last Dice, Keep or From Step; "
                                 "press again to redo");
-        styleAction(phrFromStepBtn, "Take the step pattern (up to its first two bars) as the motif and "
+        styleAction(phrFromStepBtn, "Take the step pattern (up to its first two bars) as the framed part's motif and "
                                     "set Len, Pulses and Rot to match. Needs a step switched on");
         // Each action can change whether there is something to undo.
         phrDiceBtn.onClick     = [this] { processorRef.phraseDice();      phrUndoBtn.setEnabled(processorRef.canPhraseUndo()); };
         phrKeepBtn.onClick     = [this] { processorRef.phraseKeep();      phrUndoBtn.setEnabled(processorRef.canPhraseUndo()); };
         phrUndoBtn.onClick     = [this] { processorRef.phraseUndo();      phrUndoBtn.setEnabled(processorRef.canPhraseUndo()); };
         phrFromStepBtn.onClick = [this] { processorRef.phraseFromSteps(); phrUndoBtn.setEnabled(processorRef.canPhraseUndo()); };
-        phrUndoBtn.setEnabled(processorRef.canPhraseUndo());
+        refreshPhraseParts();
 
         // The chord slots' labels follow the scale. The CA listens to the
         // combo, so its onChange is free; it also fires when the attachment
         // follows automation or a load.
         genScaleTypeBox.onChange = [this] { refreshPhraseChordSlots(); };
         refreshPhraseChordSlots();
-        refreshPhraseLayerItems();
     }
 
     // ── Arp controls (SwitchBox: OFF/Up/Dn/U-D/Rnd) ──
@@ -1422,15 +1426,16 @@ std::vector<juce::Component*> SequencerPanel::phraseControls()
     // Phrase-only controls. Key and Oct are the shared scale boxes and octave
     // switch, which resized() shows for Phrase alongside these.
     std::vector<juce::Component*> c {
-        &phrKeyTag, &phrOctTag, &phrLayerTag, &phrFormTag, &phrLayerBox, &phrFormBox,
+        &phrPartTag, &phrKeyTag, &phrOctTag, &phrLayerTag, &phrFormTag, &phrLayerBox, &phrFormBox,
         phrSlideRow.get(), phrPulsesRow.get(), phrRotationRow.get(),
         phrVariationRow.get(), phrEvolveRow.get(),
         &phrDiceBtn, &phrKeepBtn, &phrUndoBtn, &phrFromStepBtn
     };
+    for (auto& b : phrPartBtns)
+        c.push_back(&b);
     for (auto& box : phrChordBoxes)
         c.push_back(&box);
-    for (auto* sw : { &phrPartSwitch, &phrHarmSwitch, &phrRateSwitch,
-                      &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
+    for (auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
     {
         c.push_back(&sw->tag);
         for (auto& seg : sw->segments)
@@ -1446,7 +1451,7 @@ std::vector<juce::Component*> SequencerPanel::phraseControls()
 // thread (a preset load, From Step writing Len/Pulses/Rot) the attachment
 // sets its combo, and the combo calls onChange, before the APVTS adapter
 // has stored the new value. The attachments' combos already hold it.
-// Called on events only (Harm, Ext, scale type, Part, Layer, construction), never
+// Called on events only (Harm, Ext, scale type, Layer, another part shown, construction), never
 // per tick; none of the calls below repaints when nothing changes.
 void SequencerPanel::refreshPhraseChordSlots()
 {
@@ -1488,11 +1493,68 @@ void SequencerPanel::refreshPhraseChordSlots()
         seg->setEnabled(slotsInPlay);
 }
 
+void SequencerPanel::PartButton::paintButton(juce::Graphics& g, bool over, bool down)
+{
+    juce::TextButton::paintButton(g, over, down);
+    if (shown)
+    {
+        g.setColour(kSeqCol);
+        g.drawRect(getLocalBounds(), 2);
+    }
+}
+
+void SequencerPanel::refreshPhraseParts()
+{
+    const int shown = processorRef.getPhraseShownPart();
+    if (shown != phrAttachedPart)
+        attachPhrasePart(shown);
+    for (int i = 0; i < PhrPart::kCount; ++i)
+    {
+        auto& b = phrPartBtns[static_cast<size_t>(i)];
+        b.setToggleState(processorRef.isPhrasePartOn(i), juce::dontSendNotification);
+        if (b.shown != (i == shown))
+        {
+            b.shown = i == shown;
+            b.repaint();
+        }
+    }
+    phrUndoBtn.setEnabled(processorRef.canPhraseUndo());
+}
+
+void SequencerPanel::attachPhrasePart(int part)
+{
+    // All old attachments go before the first new one: a new one sets its
+    // control to the new part's value, and an old one still listening would
+    // write that into the part shown until now.
+    phrLayerA.reset();
+    phrLenA.reset();
+    for (auto* a : { &phrSlideA, &phrPulsesA, &phrRotationA, &phrVariationA, &phrEvolveA })
+        a->reset();
+
+    phrAttachedPart = part;
+    auto& apvts = processorRef.getValueTreeState();
+    const auto& ids = PID::phrParts[part];
+    phrLayerA = std::make_unique<CA>(apvts, ids.layer, phrLayerBox);
+    phrLenA   = std::make_unique<CA>(apvts, ids.len, phrLenSwitch.hidden);
+    auto attach = [&apvts](std::unique_ptr<SA>& a, const char* id, SliderRow& row)
+    {
+        a = std::make_unique<SA>(apvts, id, row.getSlider());
+        row.updateValue();
+    };
+    attach(phrSlideA,     ids.slide,     *phrSlideRow);
+    attach(phrPulsesA,    ids.pulses,    *phrPulsesRow);
+    attach(phrRotationA,  ids.rotation,  *phrRotationRow);
+    attach(phrVariationA, ids.variation, *phrVariationRow);
+    attach(phrEvolveA,    ids.evolve,    *phrEvolveRow);
+    refreshPhraseLayerItems();
+}
+
 void SequencerPanel::refreshPhraseLayerItems()
 {
     // Stab plays the chord already: its Chord layer does nothing. Not
-    // offered for Stab, and dimmed when it is set and Part becomes Stab.
-    const bool stab = phrPartSwitch.hidden.getSelectedItemIndex() == PhrPart::Stab;
+    // offered for Stab, and dimmed when it is set there all the same (a load,
+    // automation).
+    const bool stab = phrAttachedPart == PhrPart::Stab;
     const bool chordLayer = phrLayerBox.getSelectedItemIndex() == PhrLayer::Chord;
     phrLayerBox.setItemEnabled(PhrLayer::Chord + 1, ! stab);
     phrLayerBox.setAlpha(stab && chordLayer ? 0.45f : 1.0f);
@@ -1618,15 +1680,15 @@ void SequencerPanel::timerCallback()
     if (stepMode)
         showCurrentStep(playedStep());
 
-    // Phrase Undo is offered only when there is something to undo. A preset
-    // load or an engine switch can change that without a button, possibly
-    // while stopped, so it is read here above the idle gate: one atomic load,
-    // and setEnabled() does nothing (no repaint) while the answer stands.
-    phrUndoBtn.setEnabled(processorRef.canPhraseUndo());
+    // The phrase parts, the one the controls show and whether its motif has an
+    // Undo. A preset load or automation can change them without a button,
+    // possibly while stopped, so they are read here above the idle gate: a few
+    // atomic loads, and nothing is repainted while the answers stand.
+    refreshPhraseParts();
 
     // The phrase view, above the idle gate: stopped, the processor keeps the
     // bar it shows current (a chord slot, Part or Dice changed while
-    // stopped re-renders it), and the strip follows the parameters. Nothing
+    // stopped re-renders it). Nothing
     // changed, a poll is a few dozen atomic loads and repaints nothing.
     if (phraseView && phraseView->isShowing())
         phraseView->poll();
@@ -1719,8 +1781,7 @@ void SequencerPanel::paint(juce::Graphics& g)
     }
     for (int i = 0; i < kNumExtraStrands; ++i)
         paintSwitchBoxBorder(g, strandOctSwitchBounds[i]);
-    for (const auto* sw : { &phrPartSwitch, &phrHarmSwitch, &phrRateSwitch,
-                            &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
+    for (const auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
         paintSwitchBoxBorder(g, sw->frame);
 
     // Harmony box card (gen-mode left column) + the thin divider above the voices.
@@ -2005,8 +2066,7 @@ void SequencerPanel::resized()
 
     for (auto* c : phraseControls())
         c->setVisible(phraseModeActive);
-    for (auto* sw : { &phrPartSwitch, &phrHarmSwitch, &phrRateSwitch,
-                      &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
+    for (auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
         sw->frame = {};   // set below only when Phrase is laid out
 
     // Reset gen-mode frames/divider; set below only when laid out (gen mode on),
@@ -2021,7 +2081,7 @@ void SequencerPanel::resized()
         strandOctSwitchBounds[i] = {};
     genRangeSwitchBounds = {};
 
-    // The octave switchbox [-2 .. +2]: Step's row 2 and Phrase's row P1.
+    // The octave switchbox [-2 .. +2]: Step's row 2 and Phrase's row P2.
     const int octW = kNumOctShiftBtns * (compactTopRow ? 20 : 24);
     auto layoutOctShift = [this](juce::Rectangle<int> octArea)
     {
@@ -2258,9 +2318,10 @@ void SequencerPanel::resized()
     else
     {
         // ═══ Phrase mode ═══ (docs/PHRASE_SEQ_CONCEPT.md §4)
-        //   P1: Part · Key · Oct · Layer · Slide
-        //   P2: Harm · four chord slots · Rate · Ext
-        //   P3: Len · Pulses · Rot · Bars · Form · Var · Evolve · actions
+        //   P1: Part, and the framed part's Layer · Slide · Len · Pulses · Rot ·
+        //       Var · Evolve
+        //   P2: Key · Oct · Bars · Form, which all parts share · actions
+        //   P3: Harm · four chord slots · Rate · Ext, shared too
         // Switches, combos and buttons get their content's width; the inline
         // sliders share what is left in their row, in proportion to the
         // width their label and widest value need. The space below P3 is the
@@ -2296,11 +2357,53 @@ void SequencerPanel::resized()
             }
         };
 
-        // ── P1: what, in which key and octave ──
+        // ── P1: the parts, and what the framed one has of its own ──
+        {
+            // Narrower gaps than the rows below: at the panel's least width
+            // the bars need every pixel for their labels.
+            const int gap = 6;
+            auto row = area.removeFromTop(rH);
+            placeTag(phrPartTag, row);
+            for (int i = 0; i < PhrPart::kCount; ++i)
+            {
+                auto& b = phrPartBtns[static_cast<size_t>(i)];
+                b.setConnectedEdges((i > 0 ? juce::Button::ConnectedOnLeft : 0)
+                                    | (i < PhrPart::kCount - 1 ? juce::Button::ConnectedOnRight : 0));
+                b.setBounds(row.removeFromLeft(juce::jmin(labelButtonWidth(b, rH), row.getWidth())));
+            }
+            row.removeFromLeft(gap);
+            placeTag(phrLayerTag, row);
+            phrLayerBox.setBounds(row.removeFromLeft(juce::jmin(72, row.getWidth())));
+            row.removeFromLeft(gap);
+            // Slide | Len | Pulses · Rot | Var · Evolve: the bars around Len
+            // share what is left.
+            const int pSlide = barPrefW("Slide", "100%");
+            const int pPulses = barPrefW("Pulses", "32"), pRot = barPrefW("Rot", "31");
+            const int pVar = barPrefW("Var", "100%"),     pEvo = barPrefW("Evolve", "100%");
+            const int barsSpace = juce::jmax(0, row.getWidth() - phraseSwitchWidth(phrLenSwitch, rH)
+                                                    - 3 * gap - 2 * g);
+            const int prefSum = pSlide + pPulses + pRot + pVar + pEvo;
+            auto share = [&](int pref) { return barsSpace * pref / prefSum; };
+            phrSlideRow->setBounds(row.removeFromLeft(juce::jmin(share(pSlide), row.getWidth())));
+            row.removeFromLeft(juce::jmin(gap, row.getWidth()));
+            layoutPhraseSwitch(phrLenSwitch, row, rH);
+            row.removeFromLeft(juce::jmin(gap, row.getWidth()));
+            placeBars(row.removeFromLeft(juce::jmin(share(pPulses) + g + share(pRot), row.getWidth())),
+                      { { phrPulsesRow.get(), pPulses }, { phrRotationRow.get(), pRot } });
+            row.removeFromLeft(juce::jmin(gap, row.getWidth()));
+            placeBars(row, { { phrVariationRow.get(), pVar }, { phrEvolveRow.get(), pEvo } });
+        }
+        area.removeFromTop(g);
+
+        // ── P2: key, octave and phrase of all parts; the motif actions at the end ──
         {
             auto row = area.removeFromTop(rH);
-            layoutPhraseSwitch(phrPartSwitch, row, rH);
-            row.removeFromLeft(groupGap);
+            // Actions from the right: [Dice][Keep][Undo] [From Step].
+            for (auto* b : { &phrFromStepBtn, &phrUndoBtn, &phrKeepBtn, &phrDiceBtn })
+            {
+                b->setBounds(row.removeFromRight(juce::jmin(labelButtonWidth(*b, rH), row.getWidth())));
+                row.removeFromRight(juce::jmin(b == &phrFromStepBtn ? groupGap : 2, row.getWidth()));
+            }
             placeTag(phrKeyTag, row);
             genScaleRootBox.setBounds(row.removeFromLeft(juce::jmin(44, row.getWidth())));   row.removeFromLeft(g);
             genScaleTypeBox.setBounds(row.removeFromLeft(juce::jmin(88, row.getWidth())));
@@ -2308,14 +2411,14 @@ void SequencerPanel::resized()
             placeTag(phrOctTag, row);
             layoutOctShift(row.removeFromLeft(juce::jmin(octW, row.getWidth())));
             row.removeFromLeft(groupGap);
-            placeTag(phrLayerTag, row);
-            phrLayerBox.setBounds(row.removeFromLeft(juce::jmin(76, row.getWidth())));
+            layoutPhraseSwitch(phrBarsSwitch, row, rH);
             row.removeFromLeft(groupGap);
-            phrSlideRow->setBounds(row);
+            placeTag(phrFormTag, row);
+            phrFormBox.setBounds(row.removeFromLeft(juce::jmin(64, row.getWidth())));
         }
         area.removeFromTop(g);
 
-        // ── P2: over which harmony ──
+        // ── P3: over which harmony ──
         {
             auto row = area.removeFromTop(rH);
             layoutPhraseSwitch(phrHarmSwitch, row, rH);
@@ -2336,42 +2439,7 @@ void SequencerPanel::resized()
         }
         area.removeFromTop(g);
 
-        // ── P3: which rhythm, how it unfolds; the motif actions at the end ──
-        {
-            auto row = area.removeFromTop(rH);
-            // Actions from the right: [Dice][Keep][Undo] [From Step].
-            for (auto* b : { &phrFromStepBtn, &phrUndoBtn, &phrKeepBtn, &phrDiceBtn })
-            {
-                b->setBounds(row.removeFromRight(juce::jmin(labelButtonWidth(*b, rH), row.getWidth())));
-                row.removeFromRight(juce::jmin(b == &phrFromStepBtn ? groupGap : 2, row.getWidth()));
-            }
-            row.removeFromRight(juce::jmin(groupGap - 2, row.getWidth()));
-
-            layoutPhraseSwitch(phrLenSwitch, row, rH);
-            row.removeFromLeft(groupGap);
-            // Fixed parts of the row after Len: the Bars switch and Form.
-            const int barsW = phraseSwitchWidth(phrBarsSwitch, rH);
-            const int formW = tagWidth(phrFormTag) + 64;
-            const int fixedW = barsW + formW + 3 * groupGap;
-            // Pulses · Rot | Bars · Form | Var · Evolve — the bars around the
-            // fixed groups share what is left.
-            const int barsSpace = juce::jmax(0, row.getWidth() - fixedW);
-            const int pPulses = barPrefW("Pulses", "32"), pRot = barPrefW("Rot", "31");
-            const int pVar = barPrefW("Var", "100%"),     pEvo = barPrefW("Evolve", "100%");
-            const int leftW = barsSpace * (pPulses + pRot) / juce::jmax(1, pPulses + pRot + pVar + pEvo);
-            placeBars(row.removeFromLeft(juce::jmin(leftW, row.getWidth())),
-                      { { phrPulsesRow.get(), pPulses }, { phrRotationRow.get(), pRot } });
-            row.removeFromLeft(juce::jmin(groupGap, row.getWidth()));
-            layoutPhraseSwitch(phrBarsSwitch, row, rH);
-            row.removeFromLeft(juce::jmin(groupGap, row.getWidth()));
-            placeTag(phrFormTag, row);
-            phrFormBox.setBounds(row.removeFromLeft(juce::jmin(64, row.getWidth())));
-            row.removeFromLeft(juce::jmin(groupGap, row.getWidth()));
-            placeBars(row, { { phrVariationRow.get(), pVar }, { phrEvolveRow.get(), pEvo } });
-        }
-        area.removeFromTop(g);
-
-        // ── The phrase view: strip and the bar's grid ──
+        // ── The phrase view ──
         if (phraseView) phraseView->setBounds(area);
 
         gridArea = {};

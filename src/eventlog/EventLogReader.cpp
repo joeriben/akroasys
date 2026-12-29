@@ -145,13 +145,13 @@ bool EventLogReader::parseNoteEvent(const juce::var& obj)
     e.velocity    = static_cast<float>(static_cast<double>(obj.getProperty("velocity", 0.8)));
     e.artic       = articFromKey(obj.getProperty("artic", "normal").toString());
     // A tape is a file, and a file can say anything. The strand id becomes a
-    // voice SOURCE id, and VoiceManager clamps those to 0..15 - so an id above
-    // the range saturates onto the one the computer keyboard plays under, and a
-    // replayed note would read as a key physically held. Anything out of range
-    // is not a strand; -1 (external) is what it is.
+    // voice SOURCE id: the one the computer keyboard plays under would make a
+    // replayed note read as a key physically held, and VoiceManager clamps an
+    // id above the range onto the last one. Neither is a strand; -1 (external)
+    // is what it is.
     {
         const int sid = static_cast<int>(obj.getProperty("strandId", -1));
-        e.strandId = (sid >= 0 && sid < VoiceManager::kComputerKeyboardSourceId) ? sid : -1;
+        e.strandId = (sid >= 0 && sid <= StrandId::Max && sid != StrandId::ComputerKeyboard) ? sid : -1;
     }
     e.pan         = static_cast<float>(static_cast<double>(obj.getProperty("pan", 0.0)));
     e.midiChannel = static_cast<int>(obj.getProperty("channel", 0));

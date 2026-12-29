@@ -206,7 +206,7 @@ then patched at `src/presets/PresetFormat.cpp:18-66`:
 | `sequencer`     | export        | Step sequencer state including scale, steps array, division, glide, gate; `engine` (`"step"` / `"phrase"` / `"gen"`, the Step \| Phrase \| Gen switch, see 3.4). |
 | `arpeggiator`   | export        | `enabled`, `pattern`, `rate`, `octaveRange`. |
 | `generativeSeq` | export        | Euclidean generator params + fix-flags + inter-strand coordination (`coordination` key string / `coordinationCap`, both since 2026-07-16; absent → Density Budget, cap 3). `enabled` is still written (`true` exactly when the engine is Gen) and read only when `sequencer.engine` is absent (see 3.4). |
-| `phraseSeq`     | export        | Phrase sequencer parameters and its stored motif (see 3.4). |
+| `phraseSeq`     | export        | Phrase sequencer parameters and the stored motifs of its parts (see 3.4). |
 | `semanticAxes`  | patch (t5p)   | Array of exactly 3 objects, GUI-only (see 6). |
 | `audio_meta`    | patch (t5p)   | `sampleRate`, `channels`, `numSamples` for the PCM tail (see 4). |
 | `embeddingA`    | patch (t5p)   | Array of floats, typically 768 entries (see 5). Omitted if not yet generated. |
@@ -273,7 +273,7 @@ missing scalar is not:
   and a file missing it is broken, so it is left alone rather than reset;
 - an absent `modulation.aftertouch` clears every pressure routing;
 - an absent `phraseSeq` restores the phrase sequencer's defaults and the
-  empty motif: a preset without the block was saved before the phrase
+  empty motifs: a preset without the block was saved before the phrase
   sequencer existed, and is a full patch (3.4).
 
 A `.t5seq` sequence pattern is loaded on top of the live patch, so none
@@ -421,32 +421,50 @@ A DAW session (`getStateInformation`) migrates the same way: a state
 holding `gen_seq_running` and no `seq_engine` gets Gen for on, Step for
 off.
 
-`phraseSeq` holds the 17 Phrase parameters and the motif:
+`phraseSeq` holds what the four parts share, and under `parts` what each has
+of its own.
+
+Shared:
 
 | Key         | Type   | Values / range | Default |
 | ----------- | ------ | -------------- | ------- |
-| `part`      | string | `"bass"`, `"riff"`, `"lead"`, `"stab"` | `"bass"` |
+| `part`      | string | the part whose controls the panel shows: `"bass"`, `"riff"`, `"lead"`, `"stab"` | `"bass"` |
 | `harmony`   | string | `"pedal"`, `"keys"`, `"chords"` | `"pedal"` |
 | `chord1`..`chord4` | string | `"off"` or a scale degree `"1"`..`"7"` | `"1"`, `"off"`, `"off"`, `"off"` |
 | `chordRate` | string | bars per chord: `"1"`, `"2"`, `"4"` | `"1"` |
 | `ext7`      | bool   | | `false` |
+| `bars`      | string | phrase length in bars: `"4"`, `"8"`, `"16"` | `"8"` |
+| `form`      | string | `"loop"`, `"aaab"`, `"aaba"`, `"abab"` | `"aaab"` |
+| `arpPart`   | string | the part the arpeggiator took last, as `part` | absent: none yet |
+| `parts`     | object | one object per part, under `"bass"`, `"riff"`, `"lead"`, `"stab"` | see below |
+
+A part:
+
+| Key         | Type   | Values / range | Default |
+| ----------- | ------ | -------------- | ------- |
+| `on`        | bool   | whether the part plays | `true` for `"bass"`, `false` for the others |
 | `len`       | string | motif length in bars: `"1"`, `"2"` | `"1"` |
 | `pulses`    | int    | 1..32 | 4 |
 | `rotation`  | int    | 0..31 | 0 |
-| `bars`      | string | phrase length in bars: `"4"`, `"8"`, `"16"` | `"8"` |
-| `form`      | string | `"loop"`, `"aaab"`, `"aaba"`, `"abab"` | `"aaab"` |
 | `variation` | float  | 0..1 | 0 |
 | `evolve`    | float  | 0..1 | 0 |
 | `layer`     | string | `"off"`, `"octave"`, `"chord"`, `"answer"` | `"off"` |
 | `slide`     | float  | 0..1 | 0 |
 | `motif`     | object | the stored motif, below | the empty motif |
 
-An absent key restores its default (3.1.1). The block absent from a full
-preset restores all of them and the empty motif; absent from a `.t5seq`
-it leaves the phrase sequencer as it is.
+An absent key restores its default (3.1.1). A part absent from `parts` is one
+that was never switched on: it is off, with its defaults and the empty motif.
+The block absent from a full preset restores all defaults and the empty
+motifs; absent from a `.t5seq` it leaves the phrase sequencer as it is.
 
-**The motif** is not a parameter. The same JSON is the session state's
-`phraseMotif` attribute. A motif body:
+v3.2.0-beta.0 played one part at a time and wrote no `parts`: `part` named the
+part, and its values and `motif` stood in `phraseSeq` itself. A block without
+`parts` loads that way, the named part on and the others off. The exporter
+still writes the shown part's values and motif there beside `parts`, so that
+version plays the shown part.
+
+**The motif** is not a parameter. The session state holds the same JSON per
+part in its `phraseMotifs` attribute (`{"bass": {…}, …}`). A motif body:
 
 | Key           | Type   | Meaning |
 | ------------- | ------ | ------- |
@@ -454,7 +472,7 @@ it leaves the phrase sequencer as it is.
 | `stepsPerBar` | int    | 1, 2, 4, 8 or 16 |
 | `pulses`      | int    | pulses the motif was built with, clamped to its steps |
 | `rotation`    | int    | rotation it was built with, clamped to its steps − 1 |
-| `part`        | string | as `phraseSeq.part` |
+| `part`        | string | the part it was made for; a part plays any motif, recast for itself |
 | `seed`        | int    | 32-bit unsigned, written as an integer |
 | `slots`       | array  | one object per step: `fn`, `member` (0..3), `octave` (−1..1), `accent`, `slide` |
 

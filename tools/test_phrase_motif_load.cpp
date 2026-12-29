@@ -1,6 +1,6 @@
-// The phrase motif across a load.
+// The phrase motifs across a load.
 //
-// The phrase sequencer's motif is not a parameter: it is the stored asset
+// A phrase part's motif is not a parameter: it is the stored asset
 // Dice / Keep / From Step write (PhraseSequencer::setStoredMotif). Every load
 // that replaces the patch replaces it too, so a patch never plays the motif
 // the previous one diced: a JSON preset restores the motif it carries, and a
@@ -19,9 +19,10 @@
 // too and set only the parameters: the motif diced before it, and its Undo,
 // played on in the Init patch. Found in the same review.
 //
-// Each case dices first, so the motif before the load is not the empty record
-// and Undo is available; the dice is asserted, so a case whose dice did not
-// take fails instead of passing vacuously.
+// Each of the four parts has a motif of its own, and a load replaces all four.
+// Each case dices every part first, so no motif before the load is the empty
+// record and each has an Undo; the dice are asserted, so a case whose dice did
+// not take fails instead of passing vacuously.
 //
 // Build: the processor-level recipe of tools/test_preset_missing_key_defaults.cpp
 // (libakroasys_SharedCode.a + libT5ynthData.a). Exits non-zero on failure.
@@ -30,7 +31,9 @@
 #include "dsp/BlockParams.h"
 #include "presets/PresetFormat.h"
 
+#include <array>
 #include <cstdio>
+#include <vector>
 
 namespace
 {
@@ -74,42 +77,60 @@ bool sameMotif(const PhraseModel::Motif& a, const PhraseModel::Motif& b)
 
 enum class Load { LegacyXml, JsonWithout, JsonWith, StateWithout, StateWith, Init };
 
-/** Dices, then loads. `with` loads carry a motif diced and saved before the
- *  one now stored. Returns whether the stored motif after the load is the
- *  load's (the empty record for a load without one) and Undo is gone. */
+/** Shows each part in turn and dices it. */
+void diceAll(T5ynthProcessor& proc)
+{
+    for (int i = 0; i < PhrPart::kCount; ++i)
+    {
+        proc.setPhraseShownPart(i);
+        proc.phraseDice();
+        blocks(proc, 2);
+    }
+}
+
+/** Dices, then loads. `with` loads carry motifs diced and saved before the
+ *  ones now stored. Returns whether every part's stored motif after the load is
+ *  the load's (the empty record for a load without one) and its Undo is gone. */
 bool loadReplacesMotif(Load load)
 {
     T5ynthProcessor proc;
     proc.prepareToPlay(kRate, kBlock);
     blocks(proc, 4);
 
-    // What a load that carries a motif carries: the motif of an earlier dice.
-    proc.phraseDice();
-    const auto saved = proc.getPhraseSequencer().getStoredMotif();
+    // What a load that carries motifs carries: those of an earlier dice.
+    diceAll(proc);
+    std::array<PhraseModel::Motif, PhrPart::kCount> saved, before;
+    for (int i = 0; i < PhrPart::kCount; ++i)
+        saved[static_cast<size_t>(i)] = proc.getPhraseSequencer(i).getStoredMotif();
     const juce::String json = proc.exportJsonPreset();
     juce::MemoryBlock state;
     proc.getStateInformation(state);
 
-    proc.phraseDice();
-    const auto before = proc.getPhraseSequencer().getStoredMotif();
-    if (before.len == 0 || sameMotif(before, saved) || ! proc.canPhraseUndo())
+    diceAll(proc);
+    for (int i = 0; i < PhrPart::kCount; ++i)
     {
-        std::printf("    the dice before the load did not take\n");
-        return false;
+        auto& b = before[static_cast<size_t>(i)];
+        b = proc.getPhraseSequencer(i).getStoredMotif();
+        if (b.len == 0 || sameMotif(b, saved[static_cast<size_t>(i)]) || ! proc.getPhraseSequencer(i).canUndo())
+        {
+            std::printf("    the dice of part %d before the load did not take\n", i);
+            return false;
+        }
     }
 
     bool loaded = false;
     if (load == Load::LegacyXml)
     {
         // An APVTS dump of 2026-03/04: no phrase parameters, no seq_engine.
-        static const char* const kNewer[] = {
-            PID::seqEngine, PID::phrPart, PID::phrHarm, PID::phrChord1, PID::phrChord2,
-            PID::phrChord3, PID::phrChord4, PID::phrChordRate, PID::phrExt7, PID::phrLen,
-            PID::phrPulses, PID::phrRotation, PID::phrBars, PID::phrForm, PID::phrVariation,
-            PID::phrEvolve, PID::phrLayer, PID::phrSlide
+        std::vector<const char*> newer {
+            PID::seqEngine, PID::phrHarm, PID::phrChord1, PID::phrChord2, PID::phrChord3,
+            PID::phrChord4, PID::phrChordRate, PID::phrExt7, PID::phrBars, PID::phrForm
         };
+        for (const auto& ids : PID::phrParts)
+            for (const char* id : ids.all())
+                newer.push_back(id);
         auto tree = proc.getValueTreeState().copyState();
-        for (const char* id : kNewer)
+        for (const char* id : newer)
             tree.removeChild(tree.getChildWithProperty("id", id), nullptr);
         const juce::TemporaryFile file(".t5p");
         loaded = file.getFile().replaceWithText(tree.createXml()->toString())
@@ -133,10 +154,10 @@ bool loadReplacesMotif(Load load)
         std::unique_ptr<juce::XmlElement> xml(
             juce::AudioProcessor::getXmlFromBinary(state.getData(),
                                                    static_cast<int>(state.getSize())));
-        if (xml != nullptr)
+        if (xml != nullptr && xml->hasAttribute("phraseMotifs"))
         {
             if (load == Load::StateWithout)
-                xml->removeAttribute("phraseMotif");
+                xml->removeAttribute("phraseMotifs");
             juce::MemoryBlock edited;
             juce::AudioProcessor::copyXmlToBinary(*xml, edited);
             proc.setStateInformation(edited.getData(), static_cast<int>(edited.getSize()));
@@ -150,16 +171,22 @@ bool loadReplacesMotif(Load load)
     }
     blocks(proc, 3);
 
-    const auto after = proc.getPhraseSequencer().getStoredMotif();
     const bool carries = load == Load::JsonWith || load == Load::StateWith;
-    const bool motifOk = carries ? sameMotif(after, saved) : after.len == 0;
-    const bool undoGone = ! proc.canPhraseUndo();
-    std::printf("    motif after the load: len %d seed %u (%s), undo %s\n",
-                after.len, static_cast<unsigned>(after.seed),
-                sameMotif(after, before) ? "the dice before the load"
-                    : sameMotif(after, saved) ? "the saved one" : "other",
-                undoGone ? "gone" : "still there");
-    return motifOk && undoGone;
+    bool ok = true;
+    for (int i = 0; i < PhrPart::kCount; ++i)
+    {
+        const auto after = proc.getPhraseSequencer(i).getStoredMotif();
+        const auto& s = saved[static_cast<size_t>(i)];
+        const bool motifOk = carries ? sameMotif(after, s) : after.len == 0;
+        const bool undoGone = ! proc.getPhraseSequencer(i).canUndo();
+        std::printf("    %s: motif after the load: len %d seed %u (%s), undo %s\n",
+                    PhrPart::kEntries[i].key, after.len, static_cast<unsigned>(after.seed),
+                    sameMotif(after, before[static_cast<size_t>(i)]) ? "the dice before the load"
+                        : sameMotif(after, s) ? "the saved one" : "other",
+                    undoGone ? "gone" : "still there");
+        ok = ok && motifOk && undoGone;
+    }
+    return ok;
 }
 } // namespace
 

@@ -1,8 +1,10 @@
 // The phrase view while the phrase sequencer is stopped.
 //
-// Stopped, the view shows the bar playback starts in on the sequencer's own
-// transport, the first one, rendered from the stored motif and the parameters
-// as they are now. Phrase -> Step copies that view into the step grid.
+// Stopped, each part's view shows the bar playback starts in on the sequencer's
+// own transport, the first one, rendered from its stored motif and the
+// parameters as they are now. The phrase view draws those bars, and Phrase ->
+// Step copies the shown part's into the step grid. All cases read the shown
+// part's view (getPhraseSequencer()).
 //
 // Before 2026-11-14 the sequencer's processBlock returned at once while
 // stopped, and in deep idle the processor never reached it: a Dice, a load or
@@ -27,12 +29,13 @@
 // still anchors where playback next starts; a start, from a count-in or from
 // the middle of the song, resolves that origin to the phrase it enters.
 //
-// A kept lead-in is refitted with the parameters: a Part change made while
-// stopped must reach the bar through the lead-in as a load of the same state
-// renders it. The lead-in reaches bar 0 only through an embellishment before
-// the first head, and a scale change does not refit at all, so the case uses
-// rotation 3, changes Part and searches dice for one whose lead-in shows
-// (asserted: a load without the lead-in must differ).
+// A kept lead-in is refitted to the part that plays it: a part that takes over
+// the line while stopped (a click on a part never used) must reach the bar
+// through the lead-in as a load of the same state renders it. The lead-in
+// reaches bar 0 only through an embellishment before the first head, and a
+// scale change does not refit at all, so the case uses rotation 3, clicks Lead
+// and searches dice for one whose lead-in shows (asserted: a load without the
+// lead-in must differ).
 //
 // The Phrase -> Step transfer asks the sequencer whether it runs, not PLAY: a
 // Dice, PLAY and the switch in one block copy the stopped view.
@@ -100,8 +103,8 @@ struct Rig
         set(PID::phrChord2, 6.0f);
         set(PID::phrChord3, 7.0f);
         set(PID::phrChord4, 4.0f);
-        set(PID::phrPulses, 7.0f);
-        set(PID::phrEvolve, 0.6f);
+        set(PID::phrParts[PhrPart::Bass].pulses, 7.0f);
+        set(PID::phrParts[PhrPart::Bass].evolve, 0.6f);
         blocks(4);
     }
 
@@ -221,8 +224,22 @@ int main()
     }
     {
         Rig r;
-        changeWhileIdle("A phrase parameter while idle (Part)", r,
-                        [&] { r.set(PID::phrPart, PhrPart::Lead); });
+        changeWhileIdle("A phrase parameter while idle (Bass Pulses)", r,
+                        [&] { r.set(PID::phrParts[PhrPart::Bass].pulses, 3.0f); });
+    }
+    {
+        // Every part's view follows, not only the first one's.
+        Rig r;
+        r.set(PID::phrParts[PhrPart::Lead].on, 1.0f);
+        r.proc.setPhraseShownPart(PhrPart::Lead);
+        r.blocks(3);
+        changeWhileIdle("A parameter of the third part while idle (Lead Pulses)", r,
+                        [&] { r.set(PID::phrParts[PhrPart::Lead].pulses, 9.0f); });
+        r.set(PID::phrParts[PhrPart::Stab].on, 1.0f);
+        r.proc.setPhraseShownPart(PhrPart::Stab);
+        r.blocks(3);
+        changeWhileIdle("A parameter of the fourth part while idle (Stab Pulses)", r,
+                        [&] { r.set(PID::phrParts[PhrPart::Stab].pulses, 9.0f); });
     }
     {
         Rig r;
@@ -272,7 +289,7 @@ int main()
         r.blocks(2);
         std::printf("    stored origin %d\n", r.proc.getPhraseSequencer().getStoredMotif().origin);
         changeWhileIdle("Evolve while idle, the first bar past the origin", r,
-                        [&] { r.set(PID::phrEvolve, 0.0f); });
+                        [&] { r.set(PID::phrParts[PhrPart::Bass].evolve, 0.0f); });
     }
     {
         std::printf("Stop: the view goes to the first bar\n");
@@ -375,13 +392,13 @@ int main()
         // of Part or of the rhythm refits it at all (fitMotif ignores the
         // scale), so the case dices until a load of the same state without
         // the lead-in shows another bar, or it would prove nothing.
-        std::printf("Keep with a lead-in, then Part while idle\n");
+        std::printf("Keep with a lead-in, then Lead takes the line over while idle\n");
         bool hasLeadIn = true, idleBefore = true, idleAgain = true, viewIsLoaded = true;
         int reached = 0, attempts = 0;
         for (; attempts < 12 && reached == 0; ++attempts)
         {
             Rig r;
-            r.set(PID::phrRotation, 3.0f);   // the bar opens off a head
+            r.set(PID::phrParts[PhrPart::Bass].rotation, 3.0f);   // the bar opens off a head
             // Diced in a host's count-in (phrase -1 of 8 bars), played into
             // phrase 0 and kept there: origin 0, phrase -1's motif the lead-in.
             r.head.playing = true;
@@ -398,7 +415,7 @@ int main()
             const auto kept = r.proc.getPhraseSequencer().getStoredMotif();
             hasLeadIn = hasLeadIn && kept.leadInKept && kept.origin == 0 && kept.leadInPhrase == 0;
             idleBefore = r.waitIdle() && idleBefore;
-            r.set(PID::phrPart, PhrPart::Lead);
+            r.proc.phrasePartClicked(PhrPart::Lead);   // takes the line over
             r.blocks(3);
             const Shown view = shown(r.proc);
             idleAgain = r.waitIdle() && idleAgain;
@@ -413,8 +430,10 @@ int main()
             const Shown loaded = loadedView(json);
             juce::var parsed = juce::JSON::parse(json);
             bool stripped = false;
+            const char* shownKey = PhrPart::kEntries[r.proc.getPhraseShownPart()].key;
             if (auto* ph = parsed.getProperty("phraseSeq", {}).getDynamicObject())
-                if (auto* mo = ph->getProperty("motif").getDynamicObject())
+                if (auto* mo = ph->getProperty("parts").getProperty(shownKey, {})
+                                   .getProperty("motif", {}).getDynamicObject())
                 {
                     stripped = mo->hasProperty("leadIn");
                     mo->removeProperty("leadIn");
@@ -472,8 +491,14 @@ int main()
                               [](Rig& r) { r.proc.phraseDice(); });
         switchInBlockOfChange("Dice and Phrase -> Step in one block, awake", false,
                               [](Rig& r) { r.proc.phraseDice(); });
-        switchInBlockOfChange("Part and Phrase -> Step in one block, idle", true,
-                              [](Rig& r) { r.set(PID::phrPart, PhrPart::Lead); });
+        switchInBlockOfChange("A parameter and Phrase -> Step in one block, idle", true,
+                              [](Rig& r) { r.set(PID::phrParts[PhrPart::Bass].pulses, 3.0f); });
+        // Another part shown (and, never used, off): the switch copies its bar.
+        switchInBlockOfChange("Another part shown and Phrase -> Step in one block, idle", true,
+                              [](Rig& r) {
+                                  r.set(PID::phrParts[PhrPart::Lead].pulses, 9.0f);
+                                  r.proc.setPhraseShownPart(PhrPart::Lead);
+                              });
         switchInBlockOfChange("3/4 and Phrase -> Step in one block, idle", true,
                               [](Rig& r) { r.head.num = 3; });
         // PLAY in the same block: the sequencer has not started yet, the

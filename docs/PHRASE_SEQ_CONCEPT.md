@@ -1,10 +1,11 @@
 # Phrase Sequencer — Concept
 
 Status: concept 2026-11-13; engine, params, persistence, transfers and the
-Phrase UI (§4) implemented 2026-11-14, shipped in v3.2.0-beta.0. Where the
-implementation settled a point differently from the first draft, this text
-says what was built. `GenerativeSequencer` is
-unchanged.
+Phrase UI (§4) implemented 2026-11-14, shipped in v3.2.0-beta.0 with one Part
+at a time. Since 2026-12-29 the four Parts play together (§3.5, §5) and the
+phrase view shows notes only (§4). Where the implementation settled a point
+differently from the first draft, this text says what was built.
+`GenerativeSequencer` is unchanged.
 
 ## 1. Purpose
 
@@ -106,7 +107,7 @@ musician sets the degrees or plays the chords.
   case and accidentals follow from the scale (aeolian: i, ii°, ♭III, iv,
   v, ♭VI, ♭VII). On some degrees of the exotic heptatonics the 7th step
   above is a major sixth (double harmonic iii: E–G–B–D♭); under Ext 7 the
-  slot names it, iii6, as the chord strip does (Em6).
+  slot names it, iii6, as the phrase view does (Em6).
 - Other scales (pentatonic, hexatonic, …): for each member take the scale
   tone inside its tertian band above the root (third 3–4 semitones, fifth
   6–8, seventh 10–11). If two qualify, the fifth prefers 7, third and
@@ -170,9 +171,9 @@ conventional counterpart to Gen's degree walk.
 
 ### 3.5 Parts
 
-The Part is the first choice in the UI. It sets register, span length,
-member preferences and the embellishment set. The weights are starting
-values for the listening phase, not derived from data.
+There are four Parts, and any of them play together. A Part sets register,
+span length, member preferences and the embellishment set. The weights are
+starting values for the listening phase, not derived from data.
 
 | Part | Register anchor | Span | Head members (preference) | Embellishments |
 |------|-----------------|------|---------------------------|----------------|
@@ -185,11 +186,25 @@ values for the listening phase, not derived from data.
 - Stab plays the chord on every pulse, close position within an octave
   above the anchor, voice-led across chord changes: common tones stay,
   the other voices move to the nearest member. The whole chord is the
-  main line (`VoiceEvent::strandId` −1), so the voice manager treats every
-  voice alike: same stereo image, same sustain/sostenuto handling. Under
-  the arp, the lowest note of the latest onset is the lead.
+  Part's main line, so the voice manager treats every voice alike: same
+  stereo image, same sustain/sostenuto handling. Under the arp, the lowest
+  note of the latest onset is the lead.
 - The shared Seq Octave (`seqOctave`, already used by Step and Gen)
   transposes all Parts.
+- **Own and shared.** Each Part has its own motif (with its Undo), Len,
+  Pulses, Rotation, Var, Evolve, Slide and Layer. All share Key, Seq Octave,
+  Harm with its chord slots, Rate and Ext, Bars, Form, Division, Gate and
+  Shuffle: one harmony and one phrase, in which the Parts' bars, chords and
+  B units coincide.
+- **Switching a Part** changes nothing in the others. Switched off, its notes
+  end; switched on, it enters at the common position and plays what that bar
+  holds for it (§3.9), so it is back where it would have been.
+- A Part switched on in the panel for the first time takes over the motif and
+  the own values of the Part shown until then, recast for its register and
+  tones. Dice gives it a line of its own.
+- **Arpeggiator.** It takes one Part's main line and the other Parts sound on
+  beside it: the first one on, in the order Bass, Riff, Lead, Stab, and that
+  one for as long as it stays on.
 
 ### 3.6 Motif generation
 
@@ -342,7 +357,7 @@ keeps it near its anchor.
 
 ### 3.10 Layers
 
-One extra layer per instance, using the strand mechanism, panned centre
+One extra layer per Part, using the strand mechanism, panned centre
 (panning is the musician's mix decision):
 
 - **Off**
@@ -360,17 +375,30 @@ Arp row.
 
 ```
 Row 1 (shared)  [▶] [Step|Phrase|Gen]  BPM[==]  [1/1 … 1/16]  Gate[==]  Shuffle[==]  MIDI
-Row P1          Part [Bass|Riff|Lead|Stab]   Key [A▾][Minor▾]   Oct [-2 -1 0 +1 +2]   Layer [Off▾]   Slide[==]
-Row P2          Harm [Pedal|Keys|Chords]   [ i ▾][♭VI▾][♭VII▾][ – ▾]   Rate [1|2|4]   Ext [3|7]
-Row P3          Len [1|2]  Pulses[==]  Rot[==]   Bars [4|8|16]  Form [AAAB▾]  Var[==]  Evolve[==]  [⚄][Keep][↶]
-Phrase view     ┌ A  Am ┬ A  Am ┬ A  F  ┬ B  G  ┐   ← phrase strip: form letter + chord per bar, current bar lit
-                │ A3  ·  E3  A4  ·  C4  ·  G3   │   ← motif grid: note names
-                │ R   ·  5   R'  ·  3   ·  ↗    │      function glyphs, heads drawn stronger, accent/slide marks
+Row P1          Part [Bass][Riff][Lead][Stab]   Layer [Off▾]   Slide[==]  Len [1|2]  Pulses[==]  Rot[==]   Var[==]  Evolve[==]
+Row P2          Key [A▾][Minor▾]   Oct [-2 -1 0 +1 +2]   Bars [4|8|16]   Form [AAAB▾]        [Dice][Keep][Undo] [From Step]
+Row P3          Harm [Pedal|Keys|Chords]   [ i ▾][♭VI▾][♭VII▾][ – ▾]   Rate [1|2|4]   Ext [3|7]
+Phrase view     Bar 4 of 16    Bass  ▐ G2 ▌      ▐ D3 ▌      ▐ G2 ▌      ▐ G2 ▌
+                Form A         Lead  ▐ B4 ▌  ▐ C5       ▌  ▐ D5 ▌        ▐ B4 ▌
+                Chord G
 Arp (shared)    [ARP] [modes] [rate] [OCT 1 2 3 4]
 ```
 
-The rows follow the use case: what (Part) → in which key → over which
-harmony → which rhythm → how it unfolds over the phrase.
+Row P1 holds the Parts and what the shown one has of its own; rows P2 and P3
+hold what all Parts share, and the motif actions, which act on the shown Part.
+
+- **Part buttons.** Filled: the Part plays. Framed: the controls beside it are
+  its own. A click on another Part frames it and switches it on; a click on
+  the framed one switches it off or on. All four may be off. Which Part is
+  framed is not a parameter; it is saved with the preset and the session.
+- **Phrase view.** Read-only; hand editing happens in Step. At the left, in
+  words, the bar of the phrase, its form letter (none for Loop) and its chord.
+  Beside it one row per Part that plays, and the framed one's if it is off.
+  A note is a block with its name in it, in the octave it sounds in (Oct
+  included), an accent is brighter, the step
+  playing is lit, a rest stays empty, and a slide's block runs on into the
+  note it glides to. Stab's blocks carry no name: its notes are the chord.
+  The function names of §3.4 are the model's and not shown.
 
 | Gen element | In Phrase |
 |-------------|-----------|
@@ -379,20 +407,20 @@ harmony → which rhythm → how it unfolds over the phrase.
 | Evolve + FIX | Evolve, per phrase instead of per cycle; Keep / Dice / Undo |
 | Root, Scale | kept (same global params) |
 | Rng | dropped; register comes from Part + head octave + Seq Octave |
-| Drift (field mode), Cyc | replaced by Harm source + chord strip + Rate |
+| Drift (field mode), Cyc | replaced by Harm source + chord slots + Rate |
 | Coord mode | dropped |
-| Strand modules (Role, Div, Oct, Dom) | replaced by Part and Layer |
+| Strand modules (Role, Div, Oct, Dom) | replaced by the Parts and their Layers |
 | CRT monitor | replaced by the phrase view |
 
 - Mode switch: three connected segments, widths from `measureTextWidth`,
   so "Phrase" never drops below the 11 px minimum
   (`INTERFACE_DESIGN_POLICY.md`).
-- Phrase view, v1: read-only. Hand editing happens in Step.
 - Transfers between modes:
-  - Phrase → Step: the rendered current bar (the bar the phrase view
-    shows) goes into the step grid. A slide becomes a Glide bind, an
+  - Phrase → Step: the framed Part's current bar (as the phrase view
+    shows it) goes into the step grid. A slide becomes a Glide bind, an
     accent velocity 1.0, every other step the Step default velocity.
-  - Step → Phrase: an explicit "From Step" action that analyses the step
+  - Step → Phrase: an explicit "From Step" action, for the framed Part,
+    that analyses the step
     notes against the current chord (heads → nearest member, other steps →
     classified embellishment). Not automatic on mode switch, because
     Phrase's motif is a stored asset and a switch must not overwrite it.
@@ -408,20 +436,30 @@ harmony → which rhythm → how it unfolds over the phrase.
 ## 5. Architecture
 
 - New class `T5ynthPhraseSequencer` in `src/sequencer/PhraseSequencer.{h,cpp}`,
-  beside Step and Gen. Reuses `EuclideanRhythm.h` and `ScaleQuantizer.h`;
+  beside Step and Gen; one instance plays one Part. `T5ynthPhraseParts`
+  (`PhraseParts.{h,cpp}`) owns the four, starts and stops them by their
+  switches and keeps the common position a Part enters at. Reuses `EuclideanRhythm.h` and `ScaleQuantizer.h`;
   shares no code with Gen's strand pipeline, so Gen stays byte-identical.
 - **Engine parameter.** The bool `gen_seq_running` (a Step↔Gen toggle)
   became the Choice `seq_engine` (`PID::seqEngine`) {Step, Phrase, Gen}.
   Migration on state load, replay tapes and JSON preset import: if
   `seq_engine` is absent, `gen_seq_running` true → Gen, else Step. Host
   automation recorded on the old bool is not carried over.
-- **Params** `phr_*`: `phr_part`, `phr_harm`, `phr_chord1`…`phr_chord4`,
-  `phr_chord_rate`, `phr_ext7`, `phr_len`, `phr_pulses`, `phr_rotation`,
-  `phr_bars`, `phr_form`, `phr_variation`, `phr_evolve`, `phr_layer`,
-  `phr_slide`. There is no seed param: the seed belongs to the motif. The
-  motif (function slots, seed, origin, kept lead-in) is not an APVTS
-  param; it is persisted as the `phraseMotif` attribute of the state XML
-  and in the `phraseSeq` block of the JSON preset (`PRESET_FORMAT.md`).
+- **Params** `phr_*`, shared: `phr_harm`, `phr_chord1`…`phr_chord4`,
+  `phr_chord_rate`, `phr_ext7`, `phr_bars`, `phr_form`. Per Part
+  (`PID::phrParts`): `phr_bass_on`, `_layer`, `_slide`, `_len`, `_pulses`,
+  `_rotation`, `_variation`, `_evolve`, and the same for `riff`, `lead`,
+  `stab`. There is no seed param: the seed belongs to the motif. The motif
+  (function slots, seed, origin, kept lead-in) is not an APVTS param; the
+  four are persisted as the `phraseMotifs` attribute of the state XML and in
+  the `phraseSeq` block of the JSON preset (`PRESET_FORMAT.md` §3.4).
+- **From one Part to four.** v3.2.0-beta.0 had `phr_part` and one set of
+  `phr_layer`…`phr_evolve`. A state or preset from it loads with that Part on,
+  its values and its motif, and the others off. Host automation recorded on
+  those eight params is not carried over.
+- **Strands.** `StrandId` (`VoiceEvent.h`): main lines 9–12, layers 16–31,
+  four voices a Part. Each Part's note-offs and slides reach its own voices
+  only, and the pedals hold the main lines as they hold Step's.
 - **Threads.** The stored-motif writers (Dice, Keep, From Step, Undo,
   state/preset load) take a mutex, since a host may restore state off the
   message thread; the audio thread never does. The motif reaches the

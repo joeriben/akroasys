@@ -7,18 +7,17 @@
 class T5ynthProcessor;
 
 /**
- * The read-only phrase view (docs/PHRASE_SEQ_CONCEPT.md §4). The phrase strip
- * on top: one cell per bar of the phrase, the form letter where a unit of the
- * form starts, the chord where it changes, the bar the grid shows lit. Under
- * it the grid of that bar: one column per step, the note name over the step's
- * glyph (PhraseModel::stepGlyphText); heads drawn stronger, an accent marked
- * with a wedge, a slide with a tie to the step it glides into, the step
- * playing lit.
+ * The read-only phrase view (docs/PHRASE_SEQ_CONCEPT.md §4). At the left, in
+ * words, the bar playing, the form's letter for it and its chord. Beside it
+ * one row per part that is on, and for the part the controls show: its name
+ * and the bar's steps, each note a block with its name in it. A rest is empty,
+ * an accent brighter, the step playing lit; a slide's block runs on into the
+ * note it glides to. Stab's blocks carry no name: its notes are the chord.
  *
  * It reads the phrase sequencer's GUI atomics and the phrase parameters and
  * never writes. poll() is driven by SequencerPanel's timer while the view
- * shows, and repaints only the cells whose content changed; paint() draws
- * only what poll() cached.
+ * shows, and repaints only what changed; paint() draws only what poll()
+ * cached.
  */
 class PhraseView : public juce::Component
 {
@@ -32,60 +31,65 @@ public:
     void resized() override;
 
 private:
-    struct StripText
+    static constexpr int kNumParts = 4;
+
+    struct Step
     {
-        juce::String form, chord;
-        bool operator==(const StripText& o) const { return form == o.form && chord == o.chord; }
-    };
-    struct StepText
-    {
-        juce::String note, glyph;
-        bool rest = true, head = false, accent = false;
+        int note = -1;         // −1 a rest
+        bool accent = false;
         /** A slide: the step it glides into, the bar's step count when that
          *  is in the next bar; −1 none. */
-        int tieTo = -1;
-        bool operator==(const StepText& o) const
+        int slideTo = -1;
+        bool operator==(const Step& o) const
         {
-            return note == o.note && glyph == o.glyph && rest == o.rest && head == o.head
-                && accent == o.accent && tieTo == o.tieTo;
+            return note == o.note && accent == o.accent && slideTo == o.slideTo;
         }
     };
+    struct Row
+    {
+        int part = -1;
+        bool on = false;       // off: only the part the controls show has a row
+        bool shown = false;
+        bool operator==(const Row& o) const { return part == o.part && on == o.on && shown == o.shown; }
+    };
 
-    void pollGrid(int stepsPerBar);
-    void pollStrip(const PhraseModel::Config& cfg);
-    juce::Rectangle<int> stripCell(int j) const;
-    juce::Rectangle<int> stepColumn(int k) const;
-    juce::Rectangle<float> tieBounds(int k) const;
-    /** Repaints the grid columns lo..hi (clamped to the bar's steps). */
-    void repaintSteps(int lo, int hi);
+    void pollRows();
+    void pollSteps(int part);
+    void pollInfo();
+    int  rowOf(int part) const;
+    juce::Rectangle<int> rowBounds(int row) const;
+    juce::Rectangle<int> stepColumn(int row, int k) const;
+    /** The steps the note sounding at step k covers; k alone at a rest. */
+    juce::Range<int> noteSpan(int part, int k) const;
+    /** Repaints steps lo..hi (clamped to the bar's) of a part's row. */
+    void repaintSteps(int part, int lo, int hi);
+    void updateFonts();
 
     T5ynthProcessor& processor;
 
-    // Grid: the published view, re-read on a new generation.
-    std::uint32_t viewGen = 0;
-    bool viewRead = false;
-    std::array<StepText, PhraseModel::kMaxBarSteps> steps {};
+    std::array<Row, kNumParts> rows {};
+    int numRows = 0;
+
+    // Per part: the published view, re-read on a new generation.
+    struct PartView
+    {
+        std::uint32_t generation = 0;
+        bool read = false;
+        std::array<Step, PhraseModel::kMaxBarSteps> steps {};
+    };
+    std::array<PartView, kNumParts> parts {};
     int numSteps = 0;
     int currentStep = -1;
     int stepsPerQuarter = 4;
+    int transpose = 0;     // Seq Octave: the view's notes are the ones before it
 
-    // Strip: recomputed when the parameters, the phrase or (Keys) the bar
-    // and its held chord change.
-    PhraseModel::Config stripConfig {};
-    bool stripRead = false;
-    int stripFirstBar = 0;
-    int stripKeysBar = 0;
-    PhraseModel::Chord stripKeysChord {};
-    std::array<StripText, PhraseModel::kMaxPhraseBars> strip {};
-    int numBars = 0;
-    bool stripHasForm = false;   // the form letters' column is reserved in every cell
-    int litBar = -1;
+    std::array<juce::String, 3> info {};   // bar, form, chord
 
-    // Geometry and fonts, from resized().
-    juce::Rectangle<int> stripRow, gridRow, noteRow, glyphRow;
-    int formW = 0;
-    juce::Font stripFont { juce::FontOptions(11.0f) }, stripBold { juce::FontOptions(11.0f) },
-               stepFont { juce::FontOptions(11.0f) }, stepBold { juce::FontOptions(11.0f) };
+    // Geometry and fonts, from resized() and the number of rows.
+    juce::Rectangle<int> infoArea, nameArea, gridArea;
+    juce::Font infoFont { juce::FontOptions(11.0f) },
+               nameFont { juce::FontOptions(11.0f) }, nameBold { juce::FontOptions(11.0f) },
+               stepFont { juce::FontOptions(11.0f) };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhraseView)
 };

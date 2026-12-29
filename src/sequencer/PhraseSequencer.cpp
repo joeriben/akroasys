@@ -10,7 +10,6 @@ using namespace PhraseModel;
 namespace
 {
 constexpr double kEpsQ = 1.0e-9;
-constexpr double kJumpQ = 0.01;   // host position mismatch that counts as a locate
 
 std::uint32_t packSlot(const Slot& s)
 {
@@ -168,11 +167,11 @@ Chord T5ynthPhraseSequencer::currentKeysChord() const
 
 // ─── Audio thread: transport ───────────────────────────────────────────────
 
-void T5ynthPhraseSequencer::start()
+void T5ynthPhraseSequencer::start(double atQ)
 {
     if (running) return;
     running = true;
-    posQ = 0.0;
+    posQ = atQ;
     positioned = false;
     evoValid = false;
 }

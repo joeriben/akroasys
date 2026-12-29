@@ -31,9 +31,10 @@
  *    what was heard and not a message-thread recomputation of it.
  *  - GUI: the *ForGui atomics and readView().
  *
- * Strands: the main line is strand −1 (like the step sequencer, so the
- * arpeggiator and slide handling treat it as the lead); for Stab that is the
- * whole chord. The layer is 5..8.
+ * One instance plays one part; T5ynthPhraseParts runs the four of them.
+ *
+ * Strands: the main line is strand −1 (for Stab the whole chord), the layer
+ * 5..8. T5ynthPhraseParts turns them into the voices' source ids.
  */
 class T5ynthPhraseSequencer
 {
@@ -53,7 +54,9 @@ public:
     void keyOff(int note);
     void clearKeys();
 
-    void start();
+    /** Runs from `atQ` quarters on the internal transport; under host sync
+     *  from the host's position. */
+    void start(double atQ = 0.0);
     void stop();
     bool isRunning() const { return running; }
 
@@ -81,6 +84,11 @@ public:
      *  it, so a change made while silent reaches the view. False while
      *  running. */
     bool viewPendingWhileStopped(const PhraseModel::Config& c, int numerator, int denominator) const;
+
+    /** A host position further than this from the expected one is a locate. */
+    static constexpr double kJumpQ = 0.01;
+    /** The bar's length in quarters, from the time signature. */
+    double getBarLength() const { return barLenQ; }
 
     /** Slide time: 25 % of a step, 10..200 ms (as the step sequencer). */
     float getGlideTime(double bpm) const;

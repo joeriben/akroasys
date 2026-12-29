@@ -4,6 +4,10 @@
 
 namespace
 {
+constexpr int kInfoW = 106;   // "Bar 16 of 16", "Chord Am(maj7)"
+constexpr int kNameW = 38;
+constexpr int kNoteGap = 4;   // between two notes; a slide closes it
+
 juce::String fromUtf8(const std::string& s)
 {
     return juce::String::fromUTF8(s.data(), static_cast<int>(s.size()));
@@ -20,276 +24,281 @@ PhraseView::PhraseView(T5ynthProcessor& p) : processor(p)
 
 void PhraseView::poll()
 {
-    const PhraseModel::Config cfg = processor.phraseConfigFromParams();
-    pollGrid(cfg.stepsPerBar);
-    pollStrip(cfg);
+    pollRows();
+    pollInfo();
+
+    const auto shared = processor.phraseConfigFromParams(0);   // read for what all parts share
+    const int spq = juce::jmax(1, shared.stepsPerBar / 4);
+    if (spq != stepsPerQuarter || shared.transpose != transpose)
+    {
+        stepsPerQuarter = spq;
+        transpose = shared.transpose;
+        repaint(gridArea);
+    }
+
+    int cur = -1;
+    bool anyOn = false;
+    for (int r = 0; r < numRows; ++r)
+    {
+        const auto& row = rows[static_cast<size_t>(r)];
+        if (! row.on) continue;
+        anyOn = true;
+        pollSteps(row.part);
+        cur = juce::jmax(cur, processor.getPhraseSequencer(row.part)
+                                  .currentStepForGui.load(std::memory_order_relaxed));
+    }
+    // All off: the bar's steps come from the shown part, which is not played.
+    if (! anyOn && numRows > 0) pollSteps(rows[0].part);
+    const int lit = cur < numSteps ? cur : -1;
+    if (lit != currentStep)
+    {
+        const int before = currentStep;
+        currentStep = lit;
+        for (int r = 0; r < numRows; ++r)
+        {
+            const auto& row = rows[static_cast<size_t>(r)];
+            if (! row.on) continue;
+            for (const int k : { before, lit })
+                if (k >= 0)
+                {
+                    const auto span = noteSpan(row.part, k);
+                    repaintSteps(row.part, span.getStart(), span.getEnd() - 1);
+                }
+        }
+    }
 }
 
-void PhraseView::pollGrid(int stepsPerBar)
+void PhraseView::pollRows()
 {
-    const auto& seq = processor.getPhraseSequencer();
+    std::array<Row, kNumParts> now {};
+    int n = 0;
+    const int shown = processor.getPhraseShownPart();
+    for (int p = 0; p < kNumParts; ++p)
+        if (const bool on = processor.isPhrasePartOn(p); on || p == shown)
+            now[static_cast<size_t>(n++)] = { p, on, p == shown };
+    if (n == numRows && now == rows) return;
+    rows = now;
+    numRows = n;
+    updateFonts();
+    repaint();
+}
 
-    const int spq = juce::jmax(1, stepsPerBar / 4);
-    bool whole = spq != stepsPerQuarter;
-    stepsPerQuarter = spq;
+void PhraseView::pollSteps(int part)
+{
+    const auto& seq = processor.getPhraseSequencer(part);
+    auto& view = parts[static_cast<size_t>(part)];
 
     // The generation before the words: a view read while the sequencer
     // publishes the next one is read under the generation before that
     // publish, so the next poll reads it again.
     const std::uint32_t gen = seq.viewGeneration.load(std::memory_order_acquire);
+    if (view.read && gen == view.generation) return;
+    view.read = true;
+    view.generation = gen;
+
+    std::array<PhraseModel::StepView, PhraseModel::kMaxBarSteps> v {};
+    const int n = seq.readView(v);
+    if (n != numSteps)
+    {
+        numSteps = n;
+        repaint(gridArea);
+    }
     int lo = PhraseModel::kMaxBarSteps, hi = -1;
-    if (! viewRead || gen != viewGen)
+    for (int k = 0; k < PhraseModel::kMaxBarSteps; ++k)
     {
-        viewRead = true;
-        viewGen = gen;
-        std::array<PhraseModel::StepView, PhraseModel::kMaxBarSteps> v {};
-        const int n = seq.readView(v);
-        if (n != numSteps)
+        Step t;
+        if (k < n && v[static_cast<size_t>(k)].note >= 0)
         {
-            numSteps = n;
-            whole = true;
-        }
-        for (int k = 0; k < PhraseModel::kMaxBarSteps; ++k)
-        {
-            StepText t;
-            if (k < n)
+            const auto& s = v[static_cast<size_t>(k)];
+            t.note = s.note;
+            t.accent = s.accent;
+            if (s.slide)
             {
-                const auto& s = v[static_cast<size_t>(k)];
-                t.rest = s.note < 0;
-                t.glyph = fromUtf8(PhraseModel::stepGlyphText(s));
-                // A rest writes its · in both rows.
-                t.note = t.rest ? t.glyph : fromUtf8(PhraseModel::noteNameText(s.note));
-                t.head = s.head && ! t.rest;
-                t.accent = s.accent && ! t.rest;
-                if (s.slide && ! t.rest)
-                {
-                    // The held note glides into the next onset; rests in
-                    // between are its sustain. None left in the bar: it
-                    // glides into the next bar.
-                    t.tieTo = n;
-                    for (int j = k + 1; j < n; ++j)
-                        if (v[static_cast<size_t>(j)].note >= 0) { t.tieTo = j; break; }
-                }
-            }
-            StepText& old = steps[static_cast<size_t>(k)];
-            if (! (t == old))
-            {
-                lo = juce::jmin(lo, k);
-                hi = juce::jmax(hi, k, juce::jmax(old.tieTo, t.tieTo));
-                old = t;
+                // The held note glides into the next onset; rests in between
+                // are its sustain. None left in the bar: it glides into the
+                // next bar.
+                t.slideTo = n;
+                for (int j = k + 1; j < n; ++j)
+                    if (v[static_cast<size_t>(j)].note >= 0) { t.slideTo = j; break; }
             }
         }
+        Step& old = view.steps[static_cast<size_t>(k)];
+        if (! (t == old))
+        {
+            lo = juce::jmin(lo, k);
+            hi = juce::jmax(hi, k, juce::jmax(old.slideTo, t.slideTo));
+            old = t;
+        }
     }
-
-    const int cur = seq.currentStepForGui.load(std::memory_order_relaxed);
-    const int shown = cur < numSteps ? cur : -1;
-    if (shown != currentStep)
-    {
-        repaintSteps(currentStep, currentStep);
-        repaintSteps(shown, shown);
-        currentStep = shown;
-    }
-
-    if (whole)        repaint(gridRow);
-    else if (hi >= lo) repaintSteps(lo, hi);
+    if (hi >= lo) repaintSteps(part, lo, hi);
 }
 
-void PhraseView::pollStrip(const PhraseModel::Config& cfg)
+void PhraseView::pollInfo()
 {
-    const auto& seq = processor.getPhraseSequencer();
+    // From a part that plays: all are in the same bar over the same chord, but
+    // one just switched on stands at the first bar until its next block.
+    int from = processor.getPhraseShownPart();
+    bool found = false;
+    for (int r = 0; r < numRows; ++r)
+    {
+        const auto& row = rows[static_cast<size_t>(r)];
+        if (! row.on) continue;
+        const bool plays = processor.getPhraseSequencer(row.part)
+                               .currentStepForGui.load(std::memory_order_relaxed) >= 0;
+        if (plays || ! found) from = row.part;
+        found = true;
+        if (plays) break;
+    }
+
+    const auto& seq = processor.getPhraseSequencer(from);
+    const auto cfg = processor.phraseConfigFromParams(from);
     const int bar = seq.currentBarForGui.load(std::memory_order_relaxed);
-    const bool keys = cfg.harm == PhraseModel::Harm::Keys;
-    const PhraseModel::Chord held = keys ? seq.readChord() : PhraseModel::Chord {};
-    const int N = PhraseModel::phraseBarsOf(cfg);
-    const int first = bar - PhraseModel::floorMod(bar, N);
+    const int bars = PhraseModel::phraseBarsOf(cfg);
 
-    if (! stripRead || cfg != stripConfig || first != stripFirstBar
-        || (keys && (bar != stripKeysBar || ! (held == stripKeysChord))))
-    {
-        std::array<PhraseModel::StripCell, PhraseModel::kMaxPhraseBars> cells {};
-        const int n = PhraseModel::phraseStrip(cfg, bar, keys ? &held : nullptr, cells);
-        const bool hasForm = cfg.form != PhraseModel::Form::Loop;
-        const bool whole = n != numBars || hasForm != stripHasForm;
-        stripRead = true;
-        stripConfig = cfg;
-        stripFirstBar = first;
-        stripKeysBar = bar;
-        stripKeysChord = held;
-        numBars = n;
-        stripHasForm = hasForm;
-
-        int lo = PhraseModel::kMaxPhraseBars, hi = -1;
-        for (int j = 0; j < PhraseModel::kMaxPhraseBars; ++j)
-        {
-            StripText t;
-            if (j < n)
-            {
-                const auto& c = cells[static_cast<size_t>(j)];
-                if (c.form != 0) t.form = juce::String::charToString(static_cast<juce::juce_wchar>(c.form));
-                t.chord = fromUtf8(c.chord);
-            }
-            StripText& old = strip[static_cast<size_t>(j)];
-            if (! (t == old))
-            {
-                lo = juce::jmin(lo, j);
-                hi = juce::jmax(hi, j);
-                old = t;
-            }
-        }
-        if (whole)         repaint(stripRow);
-        else if (hi >= lo) repaint(stripCell(lo).getUnion(stripCell(hi)));
-    }
-
-    const int lit = numBars > 0 ? PhraseModel::floorMod(bar, numBars) : -1;
-    if (lit != litBar)
-    {
-        if (litBar >= 0 && litBar < numBars) repaint(stripCell(litBar));
-        if (lit >= 0) repaint(stripCell(lit));
-        litBar = lit;
-    }
+    std::array<juce::String, 3> now;
+    now[0] = "Bar " + juce::String(PhraseModel::floorMod(bar, bars) + 1) + " of " + juce::String(bars);
+    if (cfg.form != PhraseModel::Form::Loop)
+        now[1] = PhraseModel::isBUnit(cfg, bar) ? "Form B" : "Form A";
+    now[2] = "Chord " + fromUtf8(PhraseModel::chordNameText(seq.readChord()));
+    if (now == info) return;
+    info = now;
+    repaint(infoArea);
 }
 
 // ─── Geometry ───────────────────────────────────────────────────────────────
 
-juce::Rectangle<int> PhraseView::stripCell(int j) const
+int PhraseView::rowOf(int part) const
 {
-    const int n = juce::jmax(1, numBars);
-    const int x0 = stripRow.getX() + stripRow.getWidth() * j / n;
-    const int x1 = stripRow.getX() + stripRow.getWidth() * (j + 1) / n;
-    return { x0, stripRow.getY(), x1 - x0, stripRow.getHeight() };
+    for (int r = 0; r < numRows; ++r)
+        if (rows[static_cast<size_t>(r)].part == part) return r;
+    return -1;
 }
 
-juce::Rectangle<int> PhraseView::stepColumn(int k) const
+juce::Rectangle<int> PhraseView::rowBounds(int row) const
+{
+    const int n = juce::jmax(1, numRows);
+    const int y0 = gridArea.getY() + gridArea.getHeight() * row / n;
+    const int y1 = gridArea.getY() + gridArea.getHeight() * (row + 1) / n;
+    // A line between two rows.
+    return { nameArea.getX(), y0, gridArea.getRight() - nameArea.getX(), y1 - y0 - (row < n - 1 ? 1 : 0) };
+}
+
+juce::Rectangle<int> PhraseView::stepColumn(int row, int k) const
 {
     const int n = juce::jmax(1, numSteps);
-    const int x0 = gridRow.getX() + gridRow.getWidth() * k / n;
-    const int x1 = gridRow.getX() + gridRow.getWidth() * (k + 1) / n;
-    return { x0, gridRow.getY(), x1 - x0, gridRow.getHeight() };
+    const int x0 = gridArea.getX() + gridArea.getWidth() * k / n;
+    const int x1 = gridArea.getX() + gridArea.getWidth() * (k + 1) / n;
+    const auto r = rowBounds(row);
+    return { x0, r.getY(), x1 - x0, r.getHeight() };
 }
 
-juce::Rectangle<float> PhraseView::tieBounds(int k) const
+juce::Range<int> PhraseView::noteSpan(int part, int k) const
 {
-    const int to = steps[static_cast<size_t>(k)].tieTo;
-    const auto from = stepColumn(k).toFloat();
-    const float x0 = from.getCentreX() + from.getWidth() * 0.25f;
-    const float x1 = to < numSteps
-        ? stepColumn(to).toFloat().getCentreX() - stepColumn(to).toFloat().getWidth() * 0.25f
-        : stepColumn(numSteps - 1).toFloat().getRight() - 2.0f;   // on into the next bar
-    const float y = static_cast<float>(noteRow.getBottom());
-    return { x0, y - 2.0f, juce::jmax(4.0f, x1 - x0), 6.0f };
+    const auto& steps = parts[static_cast<size_t>(part)].steps;
+    for (int j = k; j >= 0; --j)
+    {
+        const auto& s = steps[static_cast<size_t>(j)];
+        if (s.note < 0) continue;
+        if (j == k || s.slideTo > k) return { j, juce::jmax(j + 1, s.slideTo) };
+        break;
+    }
+    return { k, k + 1 };
 }
 
-void PhraseView::repaintSteps(int lo, int hi)
+void PhraseView::repaintSteps(int part, int lo, int hi)
 {
     lo = juce::jmax(lo, 0);
     hi = juce::jmin(hi, numSteps - 1);
-    if (hi < lo) return;
-    repaint(stepColumn(lo).getUnion(stepColumn(hi)));
+    const int row = rowOf(part);
+    if (hi < lo || row < 0) return;
+    repaint(stepColumn(row, lo).getUnion(stepColumn(row, hi)));
 }
 
 void PhraseView::resized()
 {
     auto b = getLocalBounds();
-    const int gap = b.getHeight() >= 45 ? 2 : 0;
-    stripRow = b.removeFromTop((b.getHeight() - gap) / 3);
-    b.removeFromTop(gap);
-    gridRow = b;
-    noteRow = b.removeFromTop(b.getHeight() / 2);
-    glyphRow = b;
+    infoArea = b.removeFromLeft(kInfoW);
+    nameArea = b.removeFromLeft(kNameW);
+    gridArea = b;
+    updateFonts();
+}
 
+void PhraseView::updateFonts()
+{
     auto sizeFor = [](int rowH) { return juce::jmin(14.0f, static_cast<float>(rowH) * 0.72f); };
-    stripFont = uiFont(TextRole::Value, sizeFor(stripRow.getHeight()));
-    stripBold = uiFont(TextRole::Value, sizeFor(stripRow.getHeight()), true);
-    const int stepRowH = juce::jmin(noteRow.getHeight(), glyphRow.getHeight());
-    stepFont = uiFont(TextRole::Value, sizeFor(stepRowH));
-    stepBold = uiFont(TextRole::Value, sizeFor(stepRowH), true);
-
-    // The form letters' column: the wider of A and B, measured here, not in paint().
-    juce::GlyphArrangement ga;
-    ga.addLineOfText(stripBold, "AB", 0.0f, 0.0f);
-    formW = juce::roundToInt(std::ceil(ga.getBoundingBox(0, -1, true).getWidth() / 2.0f)) + 5;
+    infoFont = uiFont(TextRole::Value, juce::jmin(12.5f, sizeFor(infoArea.getHeight() / 3)));
+    const float rowSize = sizeFor(gridArea.getHeight() / juce::jmax(1, numRows));
+    nameFont = uiFont(TextRole::Value, juce::jmin(12.5f, rowSize));
+    nameBold = uiFont(TextRole::Value, juce::jmin(12.5f, rowSize), true);
+    stepFont = uiFont(TextRole::Value, rowSize);
 }
 
 // ─── Paint ──────────────────────────────────────────────────────────────────
 
 void PhraseView::paint(juce::Graphics& g)
 {
-    // Strip: form letter and chord per bar, the bar the grid shows lit.
-    for (int j = 0; j < numBars; ++j)
+    if (g.clipRegionIntersects(infoArea))
     {
-        const auto cell = stripCell(j);
-        if (! g.clipRegionIntersects(cell)) continue;
-        const auto c = cell.reduced(1);
-        g.setColour(j == litBar ? kSeqCol.withAlpha(0.35f) : kSurface);
-        g.fillRect(c);
-
-        const auto& s = strip[static_cast<size_t>(j)];
-        auto t = c.reduced(3, 0);
-        if (stripHasForm)
+        g.setFont(infoFont);
+        for (int i = 0; i < 3; ++i)
         {
-            const auto f = t.removeFromLeft(juce::jmin(formW, t.getWidth()));
-            if (s.form.isNotEmpty())
+            const int y0 = infoArea.getY() + infoArea.getHeight() * i / 3;
+            const int y1 = infoArea.getY() + infoArea.getHeight() * (i + 1) / 3;
+            g.setColour(i == 0 ? kTextPrimary : kTextSecondary);
+            g.drawText(info[static_cast<size_t>(i)],
+                       juce::Rectangle<int>(infoArea.getX() + 2, y0, infoArea.getWidth() - 6, y1 - y0),
+                       juce::Justification::centredLeft, true);
+        }
+    }
+
+    const auto accentCol = kSeqFill.interpolatedWith(kSeqCol, 0.45f);
+    const auto playingInk = switchBoxSelectedTextColour(kSeqCol);
+
+    for (int r = 0; r < numRows; ++r)
+    {
+        const auto& row = rows[static_cast<size_t>(r)];
+        const auto bounds = rowBounds(r);
+        if (! g.clipRegionIntersects(bounds)) continue;
+
+        g.setFont(row.shown ? nameBold : nameFont);
+        g.setColour(! row.on ? kTextMuted : row.shown ? kSeqCol : kTextSecondary);
+        g.drawText(PhrPart::kEntries[row.part].label, bounds.withWidth(nameArea.getWidth()),
+                   juce::Justification::centredLeft, false);
+
+        const auto& steps = parts[static_cast<size_t>(row.part)].steps;
+        // The empty bar first: a slide's note covers the columns it holds over.
+        for (int k = 0; k < numSteps; ++k)
+        {
+            const auto col = stepColumn(r, k);
+            // The quarter line stands in the gap before its column.
+            if (! g.clipRegionIntersects(col.expanded(kNoteGap / 2, 0))) continue;
+            g.setColour(row.on && k == currentStep ? kBorder : kBg);
+            g.fillRect(col.withTrimmedRight(kNoteGap));
+            if (k % stepsPerQuarter == 0)
             {
-                g.setFont(stripBold);
-                g.setColour(kTextSecondary);
-                g.drawText(s.form, f, juce::Justification::centredLeft, false);
+                g.setColour(kBorder);
+                g.fillRect(col.getX() - (k > 0 ? kNoteGap / 2 : 0), col.getY(), 1, col.getHeight());
             }
         }
-        if (s.chord.isNotEmpty())
+        if (! row.on) continue;
+
+        g.setFont(stepFont);
+        for (int k = 0; k < numSteps; ++k)
         {
-            g.setFont(stripFont);
-            g.setColour(kTextPrimary);
-            g.drawFittedText(s.chord, t, juce::Justification::centredLeft, 1, 0.7f);
+            const auto& s = steps[static_cast<size_t>(k)];
+            if (s.note < 0) continue;
+            const int last = juce::jlimit(k, numSteps - 1, s.slideTo - 1);
+            auto block = stepColumn(r, k).getUnion(stepColumn(r, last));
+            if (s.slideTo < 0) block.removeFromRight(kNoteGap);
+            if (! g.clipRegionIntersects(block)) continue;
+            const bool playing = currentStep >= k && currentStep <= last;
+            g.setColour(playing ? kSeqCol : s.accent ? accentCol : kSeqFill);
+            g.fillRect(block);
+            if (row.part == PhrPart::Stab) continue;
+            g.setColour(playing ? playingInk : kTextPrimary);
+            g.drawFittedText(fromUtf8(PhraseModel::noteNameText(juce::jlimit(0, 127, s.note + transpose))),
+                             stepColumn(r, k).withTrimmedRight(kNoteGap),
+                             juce::Justification::centred, 1, 0.8f);
         }
-    }
-
-    // Grid: one column per step, the note over its glyph.
-    for (int k = 0; k < numSteps; ++k)
-    {
-        const auto col = stepColumn(k);
-        if (! g.clipRegionIntersects(col)) continue;
-        const auto& s = steps[static_cast<size_t>(k)];
-        const auto c = col.reduced(1);
-        g.setColour(k == currentStep ? kSeqCol.withAlpha(0.35f) : s.rest ? kBg : kSurface);
-        g.fillRect(c);
-        if (k % stepsPerQuarter == 0)
-        {
-            g.setColour(kBorder);
-            g.fillRect(c.getX(), c.getY(), 1, c.getHeight());
-        }
-
-        const juce::Rectangle<int> noteR(c.getX(), noteRow.getY(), c.getWidth(), noteRow.getHeight());
-        const juce::Rectangle<int> glyphR(c.getX(), glyphRow.getY(), c.getWidth(), glyphRow.getHeight());
-        g.setColour(s.rest ? kTextMuted : s.head ? kTextPrimary : kTextSecondary);
-        g.setFont(s.head ? stepBold : stepFont);
-        g.drawFittedText(s.note, noteR.reduced(2, 0), juce::Justification::centred, 1, 0.8f);
-        g.drawFittedText(s.glyph, glyphR.reduced(2, 0), juce::Justification::centred, 1, 0.8f);
-
-        if (s.accent)
-        {
-            // A wedge at the note's top right.
-            const float ax = static_cast<float>(noteR.getRight()) - 3.0f;
-            const float ay = static_cast<float>(noteR.getY()) + 2.0f;
-            juce::Path w;
-            w.startNewSubPath(ax - 5.0f, ay);
-            w.lineTo(ax, ay + 2.5f);
-            w.lineTo(ax - 5.0f, ay + 5.0f);
-            g.setColour(kSeqCol);
-            g.strokePath(w, juce::PathStrokeType(1.3f));
-        }
-    }
-
-    // Ties after every column's fill: a tie crosses the columns it holds over.
-    g.setColour(kSeqCol);
-    for (int k = 0; k < numSteps; ++k)
-    {
-        if (steps[static_cast<size_t>(k)].tieTo < 0) continue;
-        const auto r = tieBounds(k);
-        if (! g.clipRegionIntersects(r.getSmallestIntegerContainer())) continue;
-        const float y = r.getY() + 1.0f;
-        juce::Path tie;
-        tie.startNewSubPath(r.getX(), y);
-        tie.quadraticTo(r.getCentreX(), y + 5.0f, r.getRight(), y);
-        g.strokePath(tie, juce::PathStrokeType(1.3f));
     }
 }

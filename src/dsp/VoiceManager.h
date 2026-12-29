@@ -1,6 +1,7 @@
 #pragma once
 #include "SynthVoice.h"
 #include "BlockParams.h"
+#include "VoiceEvent.h"
 #include <array>
 #include <cmath>
 
@@ -390,9 +391,9 @@ public:
      *  instrument. Sign is kept, for the same reason: X leans both ways.
      *  Out-of-range or silent voices read rest. */
     float voiceExpression(int voice, int src) const;
-    /** Voice source id the computer keyboard plays under. Above every sequencer
-     *  strand on purpose, so such a voice can be told apart from an internal one. */
-    static constexpr int kComputerKeyboardSourceId = 15;
+    /** Voice source id the computer keyboard plays under. No sequencer strand has
+     *  it, so such a voice can be told apart from an internal one. */
+    static constexpr int kComputerKeyboardSourceId = StrandId::ComputerKeyboard;
     /** The pressure reaching one note number, whether or not it currently has a
      *  voice - channel pressure, mod wheel, breath, or its own poly pressure.
      *  For sources that hold keys without holding voices, the arpeggiator above
@@ -415,8 +416,8 @@ public:
         Written as ONE question because the previous form asked three proxies
         (isReleasing, sustainedVoice, sostenutoReleasedVoice) that stand for "a
         key came up" only when a key existed. sustainedVoice is set for every
-        caller with sourceId < 0 -- which is the step sequencer and the
-        arpeggiator as much as it is external MIDI -- so under the damper an
+        line the pedals hold (StrandId::followsPedals) -- the step sequencer and
+        the arpeggiator as much as external MIDI -- so under the damper an
         arpeggio froze at whatever the wheel last held, and with aftertouch ->
         DCA the whole pedalled stack sat at full level with the wheel down.
 

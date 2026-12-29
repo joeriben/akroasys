@@ -2,8 +2,28 @@
 #include <cstdint>
 
 /**
+ * Which line a note belongs to. The voices keep it as their source id: a
+ * note-off or a slide reaches only a voice of its own line.
+ */
+namespace StrandId
+{
+    // -1: the step sequencer, the arpeggiator and external keys. 0-4: the
+    // generative strands.
+    constexpr int PhraseMain       = 9;    // 9-12: the phrase parts' main lines
+    constexpr int ComputerKeyboard = 15;
+    constexpr int PhraseLayer      = 16;   // 16-31: the phrase parts' layers, four voices each
+    constexpr int Max              = 31;
+
+    /** The lines the sustain and sostenuto pedals hold. */
+    constexpr bool followsPedals(int id)
+    {
+        return id < 0 || (id >= PhraseMain && id < PhraseMain + 4);
+    }
+}
+
+/**
  * Internal note event — the typed hand-off between the in-process note
- * sources (step sequencer, generative sequencer, arpeggiator) and the
+ * sources (step, phrase and generative sequencer, arpeggiator) and the
  * VoiceManager.
  *
  * MIDI is an EXTERNAL wire protocol; it is not used to communicate between
@@ -27,7 +47,7 @@ struct VoiceEvent
     int          note         = 60;
     float        velocity     = 0.8f;                  // 0..1 (NoteOn only)
     Articulation artic        = Articulation::Normal;
-    int          strandId     = -1;                    // gen-seq strand id, else -1
+    int          strandId     = -1;                    // see StrandId
     float        pan          = 0.0f;                  // gen-seq strand pan (-1..1)
     // 0 for everything a sequencer or the arpeggiator plays — those ARE internal
     // notes and must never be MPE-tracked. Non-zero only where an EXTERNAL key is

@@ -1,6 +1,13 @@
 // The Phrase mode's controls in the sequencer panel
 // (docs/PHRASE_SEQ_CONCEPT.md §4).
 //
+// Part is four independent buttons, Bass, Riff, Lead and Stab: filled while the
+// part plays, framed while the controls show it. Layer, Slide, Len, Pulses,
+// Rot, Var, Evolve and the motif actions are the framed part's. Three rows:
+// Part / Layer / Slide / Len / Pulses / Rot / Var / Evolve, then Key / Oct /
+// Bars / Form with Dice / Keep / Undo / From Step, then Harm / chord slots /
+// Rate / Ext; the phrase view takes the space below.
+//
 //   A. Which controls each mode shows: the Phrase rows only in Phrase, Key
 //      (the shared scale boxes) in Phrase and Gen, Oct (the shared octave
 //      switch) in Step and Phrase.
@@ -9,10 +16,11 @@
 //      switch segment and action button is as wide as its label needs, every
 //      tag's text fits inside its Label's border, every inline bar is as wide
 //      as its label and widest value need, every Phrase combo as wide as its
-//      longest item needs (the chord slots in every scale, Ext 3 and 7).
+//      longest item needs (the chord slots in every scale, Ext 3 and 7); the
+//      controls sit in their rows, left to right in the order above.
 //   C. The bindings: a segment click writes its parameter and lights its
 //      segment only; a parameter changed elsewhere moves the segments; each
-//      combo and bar writes its own parameter.
+//      combo and bar writes its own parameter (the framed part's).
 //   D. The chord slots follow the scale, Ext and Harm. They show the key's
 //      Roman numerals (under Ext 7: 6 where the 7 is a major sixth, no7
 //      where the scale has no seventh above the degree) and are relabelled
@@ -23,13 +31,19 @@
 //      that read the parameter would show the previous scale. The slots and
 //      Rate are enabled only for Harm = Chords in a scale with chords; a
 //      pentatonic's degrees 6 and 7 read "(6)" "(7)" and are disabled.
-//   E. Layer's Chord is not offered for Stab; a Chord layer set before Stab
-//      is shown dimmed.
+//   E. Layer's Chord is not offered for Stab; a Chord layer set on Stab is
+//      shown dimmed.
 //   F. The motif actions: Dice, Undo and From Step call the processor's
 //      actions and set Undo at once; Keep with nothing heard yet changes
 //      nothing. Undo is re-read at every tick above the idle gate: an Init in
 //      deep idle ends the Undo, and the next tick disables the button.
-//   G. Phrase in deep idle: ticks lay nothing out and repaint nothing.
+//   G. Phrase in deep idle, all four parts on: ticks lay nothing out and
+//      repaint nothing.
+//   H. The Part buttons: showing each part in turn changes none of the 32
+//      per-part parameters, and the controls then show that part's values and
+//      write that part's alone; a click on another part shows it (and switches
+//      it on if it is off), a click on the framed one toggles it; fill and
+//      frame follow changes made elsewhere.
 //
 // Build: the processor-level recipe of tools/test_seq_engine_idle.cpp
 // (libakroasys_SharedCode.a + libT5ynthData.a). Exits non-zero on failure.
@@ -40,6 +54,7 @@
 #include "gui/T5ynthLookAndFeel.h"
 #include "sequencer/PhraseModel.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -54,7 +69,7 @@ constexpr int kBlock = 512;
 constexpr int kIdleBlocks = static_cast<int>(10.0 * kRate / kBlock) + 20;
 
 // The Phrase switches' radio groups (SequencerPanel's constructor).
-constexpr int kPartGroup = 2020, kHarmGroup = 2021, kRateGroup = 2022,
+constexpr int kHarmGroup = 2021, kRateGroup = 2022,
               kExtGroup = 2023, kLenGroup = 2024, kBarsGroup = 2025;
 
 void check(const char* what, bool ok)
@@ -184,11 +199,11 @@ std::vector<SliderRow*> barsHolding(const SequencerPanel& panel, const char* lab
 // their binding (Gen has bars labelled Pulses and Evolve too).
 struct BarSpec { const char* label; const char* pid; double value; const char* widest; };
 const BarSpec kBars[] = {
-    { "Slide",  PID::phrSlide,     0.37, "100%" },
-    { "Pulses", PID::phrPulses,    23.0, "32"   },
-    { "Rot",    PID::phrRotation,  17.0, "31"   },
-    { "Var",    PID::phrVariation, 0.63, "100%" },
-    { "Evolve", PID::phrEvolve,    0.29, "100%" },
+    { "Slide",  PID::phrParts[0].slide,     0.37, "100%" },
+    { "Pulses", PID::phrParts[0].pulses,    23.0, "32"   },
+    { "Rot",    PID::phrParts[0].rotation,  17.0, "31"   },
+    { "Var",    PID::phrParts[0].variation, 0.63, "100%" },
+    { "Evolve", PID::phrParts[0].evolve,    0.29, "100%" },
 };
 
 void setDistinctBarValues(T5ynthProcessor& p)
@@ -225,7 +240,10 @@ struct PhraseUi
 /** Finds the Phrase controls; the bars must hold kBars' values. */
 bool findPhraseUi(const SequencerPanel& panel, PhraseUi& ui)
 {
-    ui.part = segments(panel, kPartGroup);
+    ui.part.clear();
+    for (const auto& e : PhrPart::kEntries)
+        if (auto* b = buttonLabelled(panel, e.label))
+            ui.part.push_back(b);
     ui.harm = segments(panel, kHarmGroup);
     ui.rate = segments(panel, kRateGroup);
     ui.ext  = segments(panel, kExtGroup);
@@ -420,6 +438,49 @@ void layoutAtSize(int w, int h)
     check("every visible control lies inside the panel", inside);
     check("no two visible controls overlap", overlapFree);
 
+    // The three rows, each left to right.
+    {
+        std::vector<juce::Component*> r1 { labelTexted(panel, "Part") };
+        r1.insert(r1.end(), ui.part.begin(), ui.part.end());
+        r1.insert(r1.end(), { labelTexted(panel, "Layer"), ui.layer, ui.sliders[0], labelTexted(panel, "Len") });
+        r1.insert(r1.end(), ui.len.begin(), ui.len.end());
+        r1.insert(r1.end(), { ui.sliders[1], ui.sliders[2], ui.sliders[3], ui.sliders[4] });
+        std::vector<juce::Component*> r2 { labelTexted(panel, "Key"), scaleRootBox(panel), scaleTypeBox(panel),
+                                           labelTexted(panel, "Oct") };
+        for (auto* b : octaveButtons(panel)) r2.push_back(b);
+        r2.push_back(labelTexted(panel, "Bars"));
+        r2.insert(r2.end(), ui.bars.begin(), ui.bars.end());
+        r2.insert(r2.end(), { labelTexted(panel, "Form"), ui.form, ui.dice, ui.keep, ui.undo, ui.fromStep });
+        std::vector<juce::Component*> r3 { labelTexted(panel, "Harm") };
+        r3.insert(r3.end(), ui.harm.begin(), ui.harm.end());
+        r3.insert(r3.end(), ui.chordSlots.begin(), ui.chordSlots.end());
+        r3.push_back(labelTexted(panel, "Rate"));
+        r3.insert(r3.end(), ui.rate.begin(), ui.rate.end());
+        r3.push_back(labelTexted(panel, "Ext"));
+        r3.insert(r3.end(), ui.ext.begin(), ui.ext.end());
+
+        int above = -1;
+        for (const auto* row : { &r1, &r2, &r3 })
+        {
+            bool found = true;
+            for (auto* c : *row) found = found && c != nullptr;
+            if (! found) { check("every control of the row is found", false); continue; }
+            int top = 100000, bottom = 0, right = -1;
+            bool ordered = true;
+            for (auto* c : *row)
+            {
+                top = std::min(top, c->getY());
+                bottom = std::max(bottom, c->getBottom());
+                ordered = ordered && c->getX() >= right;
+                right = c->getRight();
+            }
+            const int which = row == &r1 ? 1 : row == &r2 ? 2 : 3;
+            check(("row " + juce::String(which) + " is one row below the one before, left to right").toRawUTF8(),
+                  ordered && top >= above && bottom - top <= row->front()->getHeight() + 8);
+            above = bottom;
+        }
+    }
+
     bool buttonsFit = true;
     std::vector<juce::TextButton*> buttons { ui.dice, ui.keep, ui.undo, ui.fromStep };
     for (const auto* sw : { &ui.part, &ui.harm, &ui.rate, &ui.ext, &ui.len, &ui.bars })
@@ -534,9 +595,9 @@ void bindings()
     if (! findPhraseUi(panel, ui)) { check("the Phrase controls are found", false); return; }
 
     struct Sw { const char* name; std::vector<juce::TextButton*>* segs; const char* pid; };
-    Sw sws[] = { { "Part", &ui.part, PID::phrPart }, { "Harm", &ui.harm, PID::phrHarm },
+    Sw sws[] = { { "Harm", &ui.harm, PID::phrHarm },
                  { "Rate", &ui.rate, PID::phrChordRate }, { "Ext", &ui.ext, PID::phrExt7 },
-                 { "Len", &ui.len, PID::phrLen }, { "Bars", &ui.bars, PID::phrBars } };
+                 { "Len", &ui.len, PID::phrParts[0].len }, { "Bars", &ui.bars, PID::phrBars } };
     for (auto& sw : sws)
     {
         auto& segs = *sw.segs;
@@ -558,7 +619,7 @@ void bindings()
     }
 
     ui.layer->setSelectedId(PhrLayer::Answer + 1, juce::sendNotificationSync);
-    check("Layer writes phrLayer", plain(proc, PID::phrLayer) == PhrLayer::Answer);
+    check("Layer writes the shown part's layer", plain(proc, PID::phrParts[0].layer) == PhrLayer::Answer);
     ui.form->setSelectedId(PhrForm::ABAB + 1, juce::sendNotificationSync);
     check("Form writes phrForm", plain(proc, PID::phrForm) == PhrForm::ABAB);
     const char* chordPids[] = { PID::phrChord1, PID::phrChord2, PID::phrChord3, PID::phrChord4 };
@@ -679,8 +740,8 @@ void layerForStab()
     proc.prepareToPlay(kRate, kBlock);
     setDistinctBarValues(proc);
     setPlain(proc, PID::seqEngine, static_cast<float>(SeqEngine::Phrase));
-    setPlain(proc, PID::phrPart, static_cast<float>(PhrPart::Bass));
-    setPlain(proc, PID::phrLayer, static_cast<float>(PhrLayer::Chord));
+    setPlain(proc, PID::phrParts[PhrPart::Stab].layer, static_cast<float>(PhrLayer::Chord));
+    setPlain(proc, PID::phrParts[PhrPart::Lead].pulses, 6.0f);
     blocks(proc, 4);
     SequencerPanel panel(proc);
     panel.setSize(864, 208);
@@ -690,15 +751,21 @@ void layerForStab()
     check("Bass: Chord is offered, the box is not dimmed",
           ui.layer->isItemEnabled(chordId) && ui.layer->getAlpha() == 1.0f);
     ui.part[PhrPart::Stab]->onClick();
+    // Never used and layer set: it keeps its own.
     check("Stab (clicked): Chord is not offered, the set Chord layer is dimmed",
-          ! ui.layer->isItemEnabled(chordId) && ui.layer->getAlpha() < 1.0f);
+          plain(proc, PID::phrParts[PhrPart::Stab].layer) == PhrLayer::Chord
+          && ! ui.layer->isItemEnabled(chordId) && ui.layer->getAlpha() < 1.0f);
     ui.layer->setSelectedId(PhrLayer::Octave + 1, juce::sendNotificationSync);
     check("Stab with Octave: not dimmed", ui.layer->getAlpha() == 1.0f);
-    setPlain(proc, PID::phrLayer, static_cast<float>(PhrLayer::Chord));
+    setPlain(proc, PID::phrParts[PhrPart::Stab].layer, static_cast<float>(PhrLayer::Chord));
     check("Stab with Chord set elsewhere: dimmed at once", ui.layer->getAlpha() < 1.0f);
-    setPlain(proc, PID::phrPart, static_cast<float>(PhrPart::Lead));
-    check("Lead set elsewhere: Chord offered and not dimmed at once",
+    ui.part[PhrPart::Lead]->onClick();
+    check("Lead: Chord offered and not dimmed at once",
           ui.layer->isItemEnabled(chordId) && ui.layer->getAlpha() == 1.0f);
+    proc.setPhraseShownPart(PhrPart::Stab);
+    tick();
+    check("Stab shown elsewhere: the next tick dims it again",
+          ! ui.layer->isItemEnabled(chordId) && ui.layer->getAlpha() < 1.0f);
 }
 
 // ── F ──────────────────────────────────────────────────────────────────────
@@ -723,14 +790,33 @@ void motifActions()
           ! proc.canPhraseUndo() && ! ui.undo->isEnabled());
 
     const auto seedBefore = proc.getPhraseSequencer().getStoredMotif().seed;
+    const auto riffBefore = proc.getPhraseSequencer(PhrPart::Riff).getStoredMotif().seed;
     ui.dice->onClick();
     const auto seedDiced = proc.getPhraseSequencer().getStoredMotif().seed;
     check("Dice stores a new motif", seedDiced != seedBefore);
+    check("in the shown part only",
+          proc.getPhraseSequencer(PhrPart::Riff).getStoredMotif().seed == riffBefore);
     check("and enables Undo at once", proc.canPhraseUndo() && ui.undo->isEnabled());
     ui.undo->onClick();
     check("Undo brings the motif before the Dice back",
           proc.getPhraseSequencer().getStoredMotif().seed == seedBefore);
     check("and stays enabled (a second Undo redoes)", ui.undo->isEnabled());
+
+    // The actions are the framed part's: Lead takes over Bass's line and has
+    // nothing to undo; its Dice leaves Bass alone.
+    ui.part[PhrPart::Lead]->onClick();
+    check("Lead shown: nothing to undo, Undo disabled", ! ui.undo->isEnabled());
+    const auto bassSeed = proc.getPhraseSequencer(PhrPart::Bass).getStoredMotif().seed;
+    const auto leadSeed = proc.getPhraseSequencer(PhrPart::Lead).getStoredMotif().seed;
+    ui.dice->onClick();
+    check("Dice on Lead changes Lead's motif, not Bass's",
+          proc.getPhraseSequencer(PhrPart::Lead).getStoredMotif().seed != leadSeed
+          && proc.getPhraseSequencer(PhrPart::Bass).getStoredMotif().seed == bassSeed);
+    check("and enables Undo", ui.undo->isEnabled());
+    ui.undo->onClick();
+    check("Undo restores Lead's", proc.getPhraseSequencer(PhrPart::Lead).getStoredMotif().seed == leadSeed
+                                  && proc.getPhraseSequencer(PhrPart::Bass).getStoredMotif().seed == bassSeed);
+    ui.part[PhrPart::Bass]->onClick();
 
     // Init in deep idle ends the Undo; nothing on the panel is clicked.
     if (! reachIdle(proc)) { check("deep idle before Init", false); return; }
@@ -753,18 +839,20 @@ void motifActions()
         for (int i : { 0, 3, 6, 10, 12 }) { st.setStepNote(i, 57); st.setStepEnabled(i, true); }
     }
     setPlain(proc, PID::seqSteps, 16.0f);
-    const int pulsesBefore = plain(proc, PID::phrPulses);
+    const int pulsesBefore = plain(proc, PID::phrParts[0].pulses);
+    const int leadPulses = plain(proc, PID::phrParts[PhrPart::Lead].pulses);
     ui.fromStep->onClick();
     const auto& m = proc.getPhraseSequencer().getStoredMotif();
     std::printf("    From Step: pulses %d (param %d, was %d), len %d\n", m.pulses,
-                plain(proc, PID::phrPulses), pulsesBefore, m.len);
+                plain(proc, PID::phrParts[0].pulses), pulsesBefore, m.len);
     check("From Step analyses the steps and writes Pulses",
-          plain(proc, PID::phrPulses) == m.pulses && m.pulses != pulsesBefore);
+          plain(proc, PID::phrParts[0].pulses) == m.pulses && m.pulses != pulsesBefore);
+    check("in the shown part only", plain(proc, PID::phrParts[PhrPart::Lead].pulses) == leadPulses);
     check("and enables Undo at once", proc.canPhraseUndo() && ui.undo->isEnabled());
     check("the Pulses bar shows the written value",
           static_cast<int>(ui.sliders[1]->getSlider().getValue()) == m.pulses);
     check("the Len segments show the written length",
-          onlyLit(ui.len, plain(proc, PID::phrLen)));
+          onlyLit(ui.len, plain(proc, PID::phrParts[0].len)));
 }
 
 // ── G ──────────────────────────────────────────────────────────────────────
@@ -775,6 +863,8 @@ void phraseIdle()
     T5ynthProcessor proc;
     proc.prepareToPlay(kRate, kBlock);
     setPlain(proc, PID::seqEngine, static_cast<float>(SeqEngine::Phrase));
+    for (const auto& ids : PID::phrParts)
+        setPlain(proc, ids.on, 1.0f);
     blocks(proc, 4);
     CountingPanel panel(proc);
     auto* probe = new RepaintProbe();
@@ -791,6 +881,164 @@ void phraseIdle()
                 probe->any ? 1 : 0, proc.audioIdle.load() ? 1 : 0);
     check("idle ticks lay nothing out", panel.layouts == 0);
     check("idle ticks repaint nothing", ! probe->any);
+}
+// ── H ──────────────────────────────────────────────────────────────────────
+
+using PartValues = std::array<float, 32>;
+
+const char* partPid(int i) { return PID::phrParts[i / 8].all()[static_cast<size_t>(i % 8)]; }
+
+PartValues partValues(T5ynthProcessor& p)
+{
+    PartValues v {};
+    for (int i = 0; i < 32; ++i) v[static_cast<size_t>(i)] = plainF(p, partPid(i));
+    return v;
+}
+
+/** The parameters that differ, as indices 0..31. */
+std::vector<int> changed(const PartValues& a, const PartValues& b)
+{
+    std::vector<int> v;
+    for (int i = 0; i < 32; ++i)
+        if (std::abs(a[static_cast<size_t>(i)] - b[static_cast<size_t>(i)]) > 1.0e-4f)
+        {
+            std::printf("    %s: %.3f -> %.3f\n", partPid(i), a[static_cast<size_t>(i)], b[static_cast<size_t>(i)]);
+            v.push_back(i);
+        }
+    return v;
+}
+
+/** The frame is painted: the pixel at the button's left edge is kSeqCol. */
+bool framed(juce::Button& b)
+{
+    const auto img = b.createComponentSnapshot(b.getLocalBounds(), false, 1.0f);
+    return img.getPixelAt(1, img.getHeight() / 2) == kSeqCol;
+}
+
+void partButtons()
+{
+    std::printf("H. The Part buttons\n");
+    T5ynthProcessor proc;
+    proc.prepareToPlay(kRate, kBlock);
+    // Values of its own for every part; all on, since a click on a part that is
+    // off switches it on. (The switches and Len have two values only.)
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto& id = PID::phrParts[i];
+        setPlain(proc, id.on, 1.0f);
+        setPlain(proc, id.layer, static_cast<float>(i));
+        setPlain(proc, id.slide, 0.11f + 0.2f * static_cast<float>(i));
+        setPlain(proc, id.len, static_cast<float>(i % 2));
+        setPlain(proc, id.pulses, static_cast<float>(3 + 2 * i));
+        setPlain(proc, id.rotation, static_cast<float>(11 + 2 * i));
+        setPlain(proc, id.variation, 0.16f + 0.2f * static_cast<float>(i));
+        setPlain(proc, id.evolve, 0.21f + 0.2f * static_cast<float>(i));
+    }
+    setPlain(proc, PID::seqEngine, static_cast<float>(SeqEngine::Phrase));
+    blocks(proc, 4);
+    SequencerPanel panel(proc);
+    panel.setSize(864, 208);
+
+    std::vector<juce::TextButton*> part;
+    for (const auto& e : PhrPart::kEntries)
+        if (auto* b = buttonLabelled(panel, e.label))
+            part.push_back(b);
+    auto layers = combos(panel, [](juce::ComboBox& b)
+        { return b.getNumItems() == PhrLayer::kCount && b.getItemText(PhrLayer::Answer) == "Answer"; });
+    const auto len = segments(panel, kLenGroup);
+    // The shown part's bars, found by the values part 0 has, then kept.
+    std::vector<SliderRow*> bar;
+    const char* const barNames[] = { "Slide", "Pulses", "Rot", "Var", "Evolve" };
+    const double bass[] = { 0.11, 3.0, 11.0, 0.16, 0.21 };
+    for (int k = 0; k < 5; ++k)
+        if (auto found = barsHolding(panel, barNames[k], bass[k]); found.size() == 1)
+            bar.push_back(found[0]);
+    const bool all = part.size() == 4 && layers.size() == 1 && len.size() == 2 && bar.size() == 5;
+    check("the Part buttons and the part's controls are found", all);
+    if (! all) return;
+    auto* layer = layers[0];
+    // Index within PhrPartIds::all() of each bar's parameter.
+    const int barField[] = { 2, 4, 5, 6, 7 };
+
+    auto showsPart = [&](int i)
+    {
+        const auto v = partValues(proc);
+        auto at = [&](int field) { return static_cast<double>(v[static_cast<size_t>(8 * i + field)]); };
+        bool ok = layer->getSelectedItemIndex() == static_cast<int>(at(1))
+                  && onlyLit(len, static_cast<int>(at(3)));
+        for (int k = 0; k < 5; ++k)
+            ok = ok && std::abs(bar[static_cast<size_t>(k)]->getSlider().getValue() - at(barField[k])) < 1.0e-4;
+        for (int j = 0; j < 4; ++j)
+            ok = ok && framed(*part[static_cast<size_t>(j)]) == (j == i)
+                 && part[static_cast<size_t>(j)]->getToggleState() == (v[static_cast<size_t>(8 * j)] > 0.5f);
+        return ok;
+    };
+
+    check("at start Bass is framed and its values shown", proc.getPhraseShownPart() == 0 && showsPart(0));
+    const auto before = partValues(proc);
+    // Every part from every other: a click, and a change made elsewhere.
+    bool unchanged = true, shows = true;
+    for (int i : { 1, 2, 3, 0, 2, 0, 3, 1, 3, 2, 1, 0 })
+    {
+        part[static_cast<size_t>(i)]->onClick();
+        unchanged = unchanged && changed(before, partValues(proc)).empty();
+        shows = shows && proc.getPhraseShownPart() == i && showsPart(i);
+    }
+    for (int i : { 3, 1, 2, 0 })
+    {
+        proc.setPhraseShownPart(i);
+        tick();
+        unchanged = unchanged && changed(before, partValues(proc)).empty();
+        shows = shows && showsPart(i);
+    }
+    check("showing each part in turn changes none of the 32 parameters", unchanged);
+    check("the controls and the frame show the part", shows);
+
+    // Each control writes the shown part's parameter only.
+    for (int i : { 2, 0, 3, 1 })
+    {
+        part[static_cast<size_t>(i)]->onClick();
+        bool only = true;
+        auto wrote = [&](int field, const std::function<void()>& act)
+        {
+            const auto was = partValues(proc);
+            act();
+            const auto diff = changed(was, partValues(proc));
+            // changed() prints what differs; here exactly one is expected.
+            only = only && diff.size() == 1 && diff[0] == 8 * i + field;
+        };
+        std::printf("    writes of %s (one line per control):\n", PhrPart::kEntries[i].label);
+        wrote(1, [&] { layer->setSelectedItemIndex((layer->getSelectedItemIndex() + 1) % PhrLayer::kCount,
+                                                   juce::sendNotificationSync); });
+        wrote(3, [&] { len[static_cast<size_t>(lit(len)[0] ^ 1)]->onClick(); });
+        for (int k = 0; k < 5; ++k)
+            wrote(barField[k], [&] {
+                auto& sl = bar[static_cast<size_t>(k)]->getSlider();
+                sl.setValue(sl.getValue() + (k == 1 || k == 2 ? 1.0 : 0.05), juce::sendNotificationSync);
+            });
+        check((juce::String(PhrPart::kEntries[i].label) + ": each control writes this part's parameter only")
+                  .toRawUTF8(), only);
+    }
+
+    // Clicks and fill.
+    part[0]->onClick();
+    part[1]->onClick();
+    check("a click on another playing part only shows it", proc.getPhraseShownPart() == 1 && showsPart(1));
+    part[1]->onClick();
+    check("a click on the framed part switches it off, it stays framed",
+          ! proc.isPhrasePartOn(1) && ! part[1]->getToggleState() && framed(*part[1]) && showsPart(1));
+    part[0]->onClick();
+    check("an off part is not filled, another one framed", ! part[1]->getToggleState() && showsPart(0));
+    part[1]->onClick();
+    check("a click on another part that is off switches it on and shows it",
+          proc.isPhrasePartOn(1) && proc.getPhraseShownPart() == 1 && showsPart(1));
+    setPlain(proc, PID::phrParts[3].on, 0.0f);
+    tick();
+    check("a part switched off elsewhere loses its fill at the next tick",
+          ! part[3]->getToggleState() && showsPart(1));
+    for (int i = 0; i < 4; ++i) setPlain(proc, PID::phrParts[i].on, 0.0f);
+    tick();
+    check("all four can be off, the frame stays", showsPart(1) && ! part[1]->getToggleState());
 }
 } // namespace
 
@@ -809,6 +1057,7 @@ int main()
     layerForStab();
     motifActions();
     phraseIdle();
+    partButtons();
 
     juce::LookAndFeel::setDefaultLookAndFeel(nullptr);
     std::printf(failures == 0 ? "ALL PASS\n" : "%d FAIL\n", failures);

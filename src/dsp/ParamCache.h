@@ -23,7 +23,7 @@
  * parameter's own, newer one. See ParamHandoff.
  *
  * Maintenance: every APVTS parameter has its name listed in T5_PARAM_LIST
- * exactly once below. To add a new parameter, append one `X(name)` entry — the
+ * exactly once below, except the phrase parts' (phrPart[], from PID::phrParts). To add a new parameter, append one `X(name)` entry — the
  * X-Macro expands twice (field declaration + initialisation), so both halves
  * stay in lockstep automatically.
  */
@@ -91,11 +91,9 @@
     X(seqEngine)     X(genSteps)     X(genPulses)     X(genRotation) \
     X(genMutation)     X(genRange)     X(genFixSteps)     X(genFixPulses) \
     X(genFixRotation)     X(genFixMutation)     X(scaleRoot)     X(scaleType) \
-    X(phrPart)     X(phrHarm)     X(phrChord1)     X(phrChord2) \
-    X(phrChord3)     X(phrChord4)     X(phrChordRate)     X(phrExt7) \
-    X(phrLen)     X(phrPulses)     X(phrRotation)     X(phrBars) \
-    X(phrForm)     X(phrVariation)     X(phrEvolve)     X(phrLayer) \
-    X(phrSlide) \
+    X(phrHarm)     X(phrChord1)     X(phrChord2)     X(phrChord3) \
+    X(phrChord4)     X(phrChordRate)     X(phrExt7)     X(phrBars) \
+    X(phrForm) \
     X(genFieldMode)     X(genFieldRate)     X(genFieldCenterPc)     X(genFieldPivot) \
     X(genCoordinationMode)     X(genCoordinationCap)     X(genRole)     X(genOctave) \
     X(genDivMult)     X(genDominance)     X(gen2Enable)     X(gen2Role) \
@@ -147,11 +145,24 @@ struct ParamCache
     };
     ModEnvPtrs modEnv[kNumModEnvs];
 
+    /** What each phrase part has of its own (PID::phrParts), by PhrPart. */
+    struct PhrPartPtrs {
+        ParamHandoff::Ref on, layer, slide, len, pulses, rotation, variation, evolve;
+    };
+    PhrPartPtrs phrPart[PhrPart::kCount];
+
     void init(const ParamHandoff& h)
     {
         #define T5_PARAM_INIT(name) name = h.ref(PID::name);
         T5_PARAM_LIST(T5_PARAM_INIT)
         #undef T5_PARAM_INIT
+
+        for (int i = 0; i < PhrPart::kCount; ++i)
+        {
+            const auto& id = PID::phrParts[i];
+            phrPart[i] = { h.ref(id.on), h.ref(id.layer), h.ref(id.slide), h.ref(id.len),
+                           h.ref(id.pulses), h.ref(id.rotation), h.ref(id.variation), h.ref(id.evolve) };
+        }
 
         for (int i = 0; i < kNumModEnvs; ++i)
         {
