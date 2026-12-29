@@ -215,6 +215,13 @@ each entry is marked open in the library.
   the interface or by a controller while the host was applying its own
   automation could fail to reach the host; it now arrives.
 
+### Effects
+
+- **Plate Md is the medium plate.** It had been playing a second recording of the
+  bright one, longer than Plate Br but nearly as bright. It now plays the medium
+  recording of the same length, between Plate Dk and Plate Br in tone and as loud
+  as before. Presets with Plate Md keep their Mix and sound darker in the reverb.
+
 ### Interface
 
 - **The computer keyboard plays whenever Kbd is lit, unless you are typing.** A

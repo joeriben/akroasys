@@ -1375,7 +1375,7 @@ namespace FxMixLaw {
     // (Convolution::Normalise::yes) spread the same energy over a long dense decay,
     // which is quiet at every instant. Measured properly (tools/measure_reverb_tail.cpp:
     // K-weighted loudness of a 300 ms note AND its tail, channel powers summed,
-    // never mono-folded) the plates sat 14.0 / 16.7 / 18.5 dB below Freeverb —
+    // never mono-folded) the plates sat 14.0 / 15.1 / 18.5 dB below Freeverb —
     // audible as "Bright is barely there, Dark is fine", which is what it sounded like.
     //
     // Freeverb at Room 0.7 is the anchor: its level was judged right, so every
@@ -1384,8 +1384,12 @@ namespace FxMixLaw {
     static constexpr float kReverbTrimAlgoPlus = 0.703f;  // -2.40 dB vs Freeverb: the combs are fed
                                                           // from the normalised reflection bank
     static constexpr float kReverbTrimPlateDark   = 2.670f;  // -13.99 dB vs Freeverb
-    static constexpr float kReverbTrimPlateMedium = 3.646f;  // -16.70 dB
+    static constexpr float kReverbTrimPlateMedium = 3.030f;  // -15.09 dB
     static constexpr float kReverbTrimPlateBright = 4.483f;  // -18.50 dB
+    // Medium's trim while emt_140_plate_medium.wav held a second BRIGHT recording
+    // (through 3.2.0-beta.0). Files older than epoch 5 were mixed against that recording, so
+    // migrateReverbMix keeps reading them with it. Never apply it to audio.
+    static constexpr float kReverbTrimPlateMediumOldIr = 3.646f;  // -16.70 dB
 
     inline float delayTrim(int baseMode)
     {
@@ -1412,7 +1416,8 @@ namespace FxMixLaw {
     // and the new law's ratio is R = m^1.5 / sqrt(1 - m³), which inverts exactly:
     //     m_new = ( R² / (1 + R²) )^(1/3)
     // so a stored value migrates to the position that keeps the SAME audible
-    // wet/dry balance. pathGain_old is the reciprocal of the trim now applied.
+    // wet/dry balance. pathGain_old is the reciprocal of the trim now applied,
+    // except for the Medium plate, whose recording has changed (migrateReverbMix).
     inline float migrateMix(float mOld, int oldWetPow, float oldPathGain)
     {
         if (mOld <= 0.0f)    return 0.0f;
@@ -1432,7 +1437,13 @@ namespace FxMixLaw {
         // extra gain the old code applied on top: nothing for the algorithmic
         // types, the retired kPlateWetGain = 2.0 comp for the plates. Algo alone
         // squared the knob.
-        const float raw = 1.0f / reverbTrim(reverbType);
+        // Medium, and Off with it (see below), is the exception to "its trim": the
+        // recording those files were mixed against has since been replaced.
+        const bool ownTrim = ReverbType::isAlgorithmic(reverbType)
+                          || reverbType == ReverbType::Dark
+                          || reverbType == ReverbType::Bright;
+        const float raw = 1.0f / (ownTrim ? reverbTrim(reverbType)
+                                          : kReverbTrimPlateMediumOldIr);
         return ReverbType::isAlgorithmic(reverbType)
             ? migrateMix(mOld, 2, raw)
             : migrateMix(mOld, 1, 2.0f * raw);

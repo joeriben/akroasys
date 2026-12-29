@@ -81,7 +81,7 @@ int main()
         // EMT-140 IR is 14-18 dB below unity, which is exactly the fact the first
         // measurement missed.
         { "reverb Plate Dk", PID::reverbMix, PID::reverbType, ReverbType::Dark,   1, 2.0 / FxMixLaw::kReverbTrimPlateDark },
-        { "reverb Plate Md", PID::reverbMix, PID::reverbType, ReverbType::Medium, 1, 2.0 / FxMixLaw::kReverbTrimPlateMedium },
+        { "reverb Plate Md", PID::reverbMix, PID::reverbType, ReverbType::Medium, 1, 2.0 / FxMixLaw::kReverbTrimPlateMediumOldIr },
         { "reverb Plate Br", PID::reverbMix, PID::reverbType, ReverbType::Bright, 1, 2.0 / FxMixLaw::kReverbTrimPlateBright },
         { "reverb Freeverb", PID::reverbMix, PID::reverbType, ReverbType::Algo,   2, 1.0 / FxMixLaw::kReverbTrimAlgo },
         { "reverb Freeverb+",PID::reverbMix, PID::reverbType, ReverbType::AlgoPlus, 2, 1.0 / FxMixLaw::kReverbTrimAlgoPlus },
