@@ -10,35 +10,37 @@ downloaded on demand — open the Preset Manager and click "Update Library"
 (a first launch with an empty library shows a dialog pointing there). The
 bank lands in the per-user preset directory `~/Library/T5ynth/presets/`.
 
-The installer itself works. The only extra step on many Macs is the usual
-Gatekeeper confirmation, because current public builds are not yet
-Apple-signed/notarized.
+Releases after 3.2.0-beta.0 are signed with an Apple Developer ID and notarized
+by Apple. macOS opens them without a change to the security settings.
 
 ## Install steps
 
 1. Download `akroasys-macOS-Installer.pkg`.
-2. Double-click the package.
-3. If macOS blocks it, open `System Settings > Privacy & Security`.
-4. Scroll to the security message mentioning `akroasys-macOS-Installer.pkg`.
-5. Click `Open Anyway`.
-6. Enter your admin password if prompted.
-7. Complete the installer.
-8. Open `akroasys.app` from `/Applications`.
+2. Double-click the package. If macOS asks whether you want to open it, confirm.
+3. Complete the installer. Enter your admin password when prompted.
+4. Open `akroasys.app` from `/Applications`.
 
-## If macOS blocks the app on first launch
+## Versions up to and including 3.2.0-beta.0
 
-Some systems allow the installer but block the app once on first launch. If
-that happens:
+These versions are not signed or notarized, so macOS blocks them until you allow
+them once.
+
+If macOS blocks the installer:
+
+1. Double-click the package once and close the warning.
+2. Open `System Settings > Privacy & Security`.
+3. Scroll to the security message mentioning `akroasys-macOS-Installer.pkg`.
+4. Click `Open Anyway`, and enter your admin password if prompted.
+5. Complete the installer.
+
+If macOS then blocks the app on first launch:
 
 1. Try to open `akroasys.app` once from `/Applications`.
 2. Open `System Settings > Privacy & Security`.
 3. Scroll to the security message mentioning `akroasys.app`.
-4. Click `Open Anyway`.
-5. Confirm once more if macOS asks again.
+4. Click `Open Anyway`, and confirm once more if macOS asks again.
 
 After that first approval, akróasys should launch normally.
-
-## Older macOS versions
 
 On some older macOS versions, you can also right-click the `.pkg` or
 `akroasys.app` and choose `Open` instead of using the `Privacy & Security`
