@@ -46,6 +46,9 @@ T5ynthEditor::T5ynthEditor(T5ynthProcessor& processor)
 
 T5ynthEditor::~T5ynthEditor()
 {
+    if (keyWindow != nullptr)
+        keyWindow->removeKeyListener(this);
+
     // Clear the borrowed pointer BEFORE midiSettingsPanel_ frees the panel, so a
     // settings dialog that outlives the editor (or is open at teardown) can't read
     // a dangling pointer. No-op in plugin builds (holder is null).
@@ -70,6 +73,29 @@ void T5ynthEditor::parentHierarchyChanged()
     AudioProcessorEditor::parentHierarchyChanged();
     applyWindowIcon();
     applyStandaloneWindowTitle();
+    listenToWindowKeys();
+}
+
+void T5ynthEditor::listenToWindowKeys()
+{
+    auto* window = juce::JUCEApplicationBase::isStandaloneApp()
+                       ? findParentComponentOfClass<juce::DocumentWindow>() : nullptr;
+    if (window == keyWindow.getComponent())
+        return;
+    if (keyWindow != nullptr)
+        keyWindow->removeKeyListener(this);
+    keyWindow = window;
+    if (window != nullptr)
+        window->addKeyListener(this);
+}
+
+bool T5ynthEditor::keyPressed(const juce::KeyPress& key, juce::Component*)
+{
+    // Focus inside this editor: the press has already come up through the panel.
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    if (focused != nullptr && (focused == this || isParentOf(focused)))
+        return false;
+    return mainPanel.keyPressed(key);
 }
 
 void T5ynthEditor::applyWindowIcon()

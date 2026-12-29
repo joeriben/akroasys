@@ -6,7 +6,8 @@
 class T5ynthProcessor;
 class MidiOutputSettingsPanel;
 
-class T5ynthEditor : public juce::AudioProcessorEditor
+class T5ynthEditor : public juce::AudioProcessorEditor,
+                     private juce::KeyListener
 {
 public:
     explicit T5ynthEditor(T5ynthProcessor& processor);
@@ -17,6 +18,14 @@ public:
     void parentHierarchyChanged() override;
 
 private:
+    // Standalone: a click on the window's title bar or its MIDI/Audio button puts
+    // the keyboard focus there, outside this editor. The key presses the window
+    // then gets go to the main panel all the same.
+    using juce::Component::keyPressed;
+    bool keyPressed(const juce::KeyPress& key, juce::Component* origin) override;
+    void listenToWindowKeys();
+    juce::Component::SafePointer<juce::Component> keyWindow;
+
     void applyWindowIcon();
     void applyStandaloneWindowTitle();
 

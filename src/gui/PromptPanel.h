@@ -370,6 +370,8 @@ public:
      *  of the preset the user is still sitting on), and replay playback
      *  (fireReplayGeneration — the tape restores the patch it snapshotted). */
     std::function<void()> onNewGenerationStarted;
+    /** Return in a prompt field: the prompt is entered, typing is done. */
+    std::function<void()> onPromptEntered;
 
     /** Callback to read AxesPanel values with per-slot drift offsets (wired by MainPanel). */
     std::function<std::map<juce::String, float>(float, float, float)> getAxisValuesCallback;

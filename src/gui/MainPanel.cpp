@@ -1388,6 +1388,10 @@ MainPanel::MainPanel(T5ynthProcessor& processor)
             mainGenerateBtn.setEnabled(!busy);
     };
 
+    // With the computer keyboard on, the keys play again as soon as a prompt is
+    // entered: left in the prompt field, the focus would type them into it.
+    promptPanel.onPromptEntered = [this] { if (computerKeyboardEnabled) grabKeyboardFocus(); };
+
     // A new sound (a render, or an LRO pass that changes the preset: see
     // PromptPanel::onNewGenerationStarted) is not the last loaded/saved preset —
     // detach it so Save's "Replace" warning (and its pre-filled name) stops
@@ -2963,7 +2967,9 @@ bool MainPanel::keyPressed(const juce::KeyPress& key)
     if (replayOverlay_.isVisible())
         return true;
 
-    if ((mods.isCommandDown() || mods.isCtrlDown()) && key.getTextCharacter() == 'k')
+    // By key code: with Command down, macOS delivers no text character.
+    if ((mods.isCommandDown() || mods.isCtrlDown())
+        && juce::CharacterFunctions::toLowerCase(static_cast<juce::juce_wchar>(key.getKeyCode())) == 'k')
     {
         setComputerKeyboardEnabled(!computerKeyboardEnabled);
         return true;
@@ -2980,6 +2986,8 @@ bool MainPanel::keyPressed(const juce::KeyPress& key)
         if (!oscEasyMode)
             return false;
         triggerMainGeneration();
+        if (computerKeyboardEnabled)
+            grabKeyboardFocus();   // as onPromptEntered
         return true;
     }
 
@@ -4105,6 +4113,8 @@ void MainPanel::setComputerKeyboardEnabled(bool enabled)
     statusBar.setKeyboardInputEnabled(enabled);
     if (!enabled)
         releaseComputerKeyboardNotes();
+    else if (isTextEditingFocus())
+        grabKeyboardFocus();   // switched on by shortcut from a text field: the keys play now
     statusBar.setStatusText(enabled ? computerKeyboardStatusText()
                                     : "Computer keyboard off");
 }

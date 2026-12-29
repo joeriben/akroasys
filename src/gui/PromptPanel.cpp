@@ -184,6 +184,15 @@ static void makeLabel(juce::Label& l, const juce::String& text, juce::Colour col
 PromptPanel::PromptPanel(T5ynthProcessor& processor)
     : processorRef(processor)
 {
+    // A click on something in here that takes no focus itself (the A↔B slider,
+    // the background, a disabled model button) gives it to this panel. Without
+    // this, JUCE looks for the panel's topmost enabled focusable child. That is
+    // a prompt editor whenever no model button is enabled: always in the LRO
+    // view, and in the neural view until a model is available. The computer
+    // keyboard then typed into the prompt instead of playing. From here key
+    // presses go up to MainPanel::keyPressed.
+    setWantsKeyboardFocus(true);
+
     // Impulse A — periwinkle identity. The old "Impulse A" label is gone; the
     // editor's text colour plus an empty-state placeholder now carry the role.
     // Two-line with word-wrap so longer impulses stay visible. With
@@ -197,7 +206,7 @@ PromptPanel::PromptPanel(T5ynthProcessor& processor)
     promptAEditor.setColour(juce::TextEditor::focusedOutlineColourId, kImpulseA);
     promptAEditor.setColour(juce::TextEditor::highlightColourId, kImpulseA.withAlpha(0.30f));
     promptAEditor.setTextToShowWhenEmpty("Insert Impulse A here", kImpulseAText.withAlpha(0.45f));
-    promptAEditor.onReturnKey = [this] { triggerGeneration(); };
+    promptAEditor.onReturnKey = [this] { triggerGeneration(); if (onPromptEntered) onPromptEntered(); };
     promptAEditor.onTextChange = [this] {
         // Impulse edits should force the next drift regen to use a fresh snapshot.
         lastGenPromptA_.clear();
@@ -474,7 +483,7 @@ PromptPanel::PromptPanel(T5ynthProcessor& processor)
         dcoPromptEditor.setColour(juce::TextEditor::focusedOutlineColourId, kImpulseA);
         dcoPromptEditor.setColour(juce::TextEditor::highlightColourId, kImpulseA.withAlpha(0.30f));
         dcoPromptEditor.setTextToShowWhenEmpty("Describe the oscillator to craft", kImpulseAText.withAlpha(0.45f));
-        dcoPromptEditor.onReturnKey = [this] { triggerLcoGenerate(); };
+        dcoPromptEditor.onReturnKey = [this] { triggerLcoGenerate(); if (onPromptEntered) onPromptEntered(); };
         // No onTextChange mirror to the processor: the DCO prompt is
         // panel-local for now (preset persistence is a documented open seam).
         dcoPromptEditor.setBufferedToImage(true);

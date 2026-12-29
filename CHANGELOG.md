@@ -193,6 +193,12 @@ each entry is marked open in the library.
 
 ### Interface
 
+- **The computer keyboard plays whenever Kbd is lit, unless you are typing.** A
+  click beside the prompt fields could put the cursor into a prompt, and the
+  keys then typed there instead of playing. They also play again after Return in
+  a prompt and after a click on the window's title bar or its MIDI/Audio button.
+  Cmd+K switches the keyboard on macOS, as the guide says.
+
 - **See which cached sound each voice plays.** While the neural cache is full,
   the waveform card has a VOICES button. It shows the cached sounds one below
   the other and sixteen voices with the one each is playing ("W7", or "W7 → W8"
