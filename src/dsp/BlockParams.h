@@ -404,8 +404,18 @@ namespace PID {
     static constexpr const char* phrChord2        = "phr_chord2";
     static constexpr const char* phrChord3        = "phr_chord3";
     static constexpr const char* phrChord4        = "phr_chord4";
+    // The form's B parts' own slots; all empty: B plays phrChord1..4 too.
+    static constexpr const char* phrChordB1       = "phr_chord_b1";
+    static constexpr const char* phrChordB2       = "phr_chord_b2";
+    static constexpr const char* phrChordB3       = "phr_chord_b3";
+    static constexpr const char* phrChordB4       = "phr_chord_b4";
     static constexpr const char* phrChordRate     = "phr_chord_rate";
+    static constexpr const char* phrExt3          = "phr_ext3";
+    static constexpr const char* phrExt5          = "phr_ext5";
+    static constexpr const char* phrExt6          = "phr_ext6";
     static constexpr const char* phrExt7          = "phr_ext7";
+    static constexpr const char* phrExt9          = "phr_ext9";
+    static constexpr const char* phrExt11         = "phr_ext11";
     static constexpr const char* phrBars          = "phr_bars";
     static constexpr const char* phrForm          = "phr_form";
     // What each part has of its own, in PhrPart order. Until v3.2.0-beta.0 one
@@ -415,23 +425,33 @@ namespace PID {
         const char* slide;     const char* len;
         const char* pulses;    const char* rotation;
         const char* variation; const char* evolve;
+        const char* octave;    const char* velocity;
 
-        constexpr std::array<const char*, 8> all() const
+        constexpr std::array<const char*, 10> all() const
         {
-            return { on, layer, slide, len, pulses, rotation, variation, evolve };
+            return { on, layer, slide, len, pulses, rotation, variation, evolve, octave, velocity };
+        }
+        /** What the part plays: neither its switch nor how hard. */
+        constexpr std::array<const char*, 8> line() const
+        {
+            return { layer, slide, len, pulses, rotation, variation, evolve, octave };
         }
     };
-    static_assert(sizeof(PhrPartIds) == 8 * sizeof(const char*),
-                  "PhrPartIds gained a field - add it to all().");
+    static_assert(sizeof(PhrPartIds) == 10 * sizeof(const char*),
+                  "PhrPartIds gained a field - add it to all(), and to line() if it is what the part plays.");
     static constexpr PhrPartIds phrParts[] = {
         { "phr_bass_on", "phr_bass_layer", "phr_bass_slide", "phr_bass_len",
-          "phr_bass_pulses", "phr_bass_rotation", "phr_bass_variation", "phr_bass_evolve" },
+          "phr_bass_pulses", "phr_bass_rotation", "phr_bass_variation", "phr_bass_evolve", "phr_bass_octave",
+          "phr_bass_velocity" },
         { "phr_riff_on", "phr_riff_layer", "phr_riff_slide", "phr_riff_len",
-          "phr_riff_pulses", "phr_riff_rotation", "phr_riff_variation", "phr_riff_evolve" },
+          "phr_riff_pulses", "phr_riff_rotation", "phr_riff_variation", "phr_riff_evolve", "phr_riff_octave",
+          "phr_riff_velocity" },
         { "phr_lead_on", "phr_lead_layer", "phr_lead_slide", "phr_lead_len",
-          "phr_lead_pulses", "phr_lead_rotation", "phr_lead_variation", "phr_lead_evolve" },
+          "phr_lead_pulses", "phr_lead_rotation", "phr_lead_variation", "phr_lead_evolve", "phr_lead_octave",
+          "phr_lead_velocity" },
         { "phr_stab_on", "phr_stab_layer", "phr_stab_slide", "phr_stab_len",
-          "phr_stab_pulses", "phr_stab_rotation", "phr_stab_variation", "phr_stab_evolve" }
+          "phr_stab_pulses", "phr_stab_rotation", "phr_stab_variation", "phr_stab_evolve", "phr_stab_octave",
+          "phr_stab_velocity" }
     };
 
     // ── Polyphonic generative sequencer — shared pitch field ──
@@ -456,6 +476,7 @@ namespace PID {
     static constexpr const char* gen2Octave       = "gen2_octave";
     static constexpr const char* gen2DivMult      = "gen2_div_mult";
     static constexpr const char* gen2Dominance    = "gen2_dominance";
+    static constexpr const char* gen2Velocity     = "gen2_velocity";
     static constexpr const char* gen2Steps        = "gen2_steps";
     static constexpr const char* gen2Pulses       = "gen2_pulses";
     static constexpr const char* gen2Rotation     = "gen2_rotation";
@@ -471,6 +492,7 @@ namespace PID {
     static constexpr const char* gen3Octave       = "gen3_octave";
     static constexpr const char* gen3DivMult      = "gen3_div_mult";
     static constexpr const char* gen3Dominance    = "gen3_dominance";
+    static constexpr const char* gen3Velocity     = "gen3_velocity";
     static constexpr const char* gen3Steps        = "gen3_steps";
     static constexpr const char* gen3Pulses       = "gen3_pulses";
     static constexpr const char* gen3Rotation     = "gen3_rotation";
@@ -486,6 +508,7 @@ namespace PID {
     static constexpr const char* gen4Octave       = "gen4_octave";
     static constexpr const char* gen4DivMult      = "gen4_div_mult";
     static constexpr const char* gen4Dominance    = "gen4_dominance";
+    static constexpr const char* gen4Velocity     = "gen4_velocity";
     static constexpr const char* gen4Steps        = "gen4_steps";
     static constexpr const char* gen4Pulses       = "gen4_pulses";
     static constexpr const char* gen4Rotation     = "gen4_rotation";
@@ -501,6 +524,7 @@ namespace PID {
     static constexpr const char* gen5Octave       = "gen5_octave";
     static constexpr const char* gen5DivMult      = "gen5_div_mult";
     static constexpr const char* gen5Dominance    = "gen5_dominance";
+    static constexpr const char* gen5Velocity     = "gen5_velocity";
     static constexpr const char* gen5Steps        = "gen5_steps";
     static constexpr const char* gen5Pulses       = "gen5_pulses";
     static constexpr const char* gen5Rotation     = "gen5_rotation";
@@ -2019,15 +2043,23 @@ namespace PhrPart {
 
 // The one-part Phrase sequencer's own ids (v3.2.0-beta.0), read in the sessions
 // it saved: the part chosen, and what PID::phrParts has per part now, in the
-// order of PhrPartIds::all() from `layer` on.
+// order of PhrPartIds::line(). Its octave was Step's seq_octave.
 namespace PhrOldId {
     static constexpr const char* part = "phr_part";
     static constexpr const char* values[] = {
         "phr_layer", "phr_slide", "phr_len", "phr_pulses",
         "phr_rotation", "phr_variation", "phr_evolve"
     };
-    static_assert(sizeof(values) / sizeof(values[0]) + 1 == PID::phrParts[0].all().size(),
+    static_assert(sizeof(values) / sizeof(values[0]) + 1 == PID::phrParts[0].line().size(),
                   "PhrOldId and PhrPartIds are out of sync.");
+    // Ext as one choice (builds of 2026-12-29): the parameter, and what each
+    // of its entries (their preset keys) had on, as PhrExt bits.
+    static constexpr const char* ext = "phr_ext";
+    struct ExtEntry { const char* key; int tones; };
+    static constexpr ExtEntry exts[] = {
+        { "3", 0b000011 }, { "5", 0b000010 }, { "6", 0b000111 },
+        { "7", 0b001011 }, { "9", 0b011011 }, { "11", 0b111011 }
+    };
 }
 
 namespace PhrHarm {
@@ -2072,6 +2104,22 @@ namespace PhrChordRate {
     static constexpr int bars(int index) { return index == B4 ? 4 : index == B2 ? 2 : 1; }
 }
 
+// Which tones the chords have above the root: a switch each, any together.
+namespace PhrExt {
+    enum : int { T3 = 0, T5 = 1, T6 = 2, T7 = 3, T9 = 4, T11 = 5 };
+    struct Tone { const char* id; const char* key; const char* label; bool on; };   // key: the preset's; on: the default
+    static constexpr Tone kTones[] = {
+        { PID::phrExt3,  "ext3",  "3",  true  },
+        { PID::phrExt5,  "ext5",  "5",  true  },
+        { PID::phrExt6,  "ext6",  "6",  false },
+        { PID::phrExt7,  "ext7",  "7",  false },
+        { PID::phrExt9,  "ext9",  "9",  false },
+        { PID::phrExt11, "ext11", "11", false }
+    };
+    static constexpr int kCount = sizeof(kTones) / sizeof(kTones[0]);
+    static_assert(T11 + 1 == kCount, "PhrExt out of sync.");
+}
+
 // Motif length in bars.
 namespace PhrLen {
     enum : int { B1 = 0, B2 = 1 };
@@ -2110,15 +2158,28 @@ namespace PhrForm {
 }
 
 namespace PhrLayer {
-    enum : int { Off = 0, Octave = 1, Chord = 2, Answer = 3 };
+    enum : int { Off = 0, Octave = 1, Chord = 2, Answer = 3, ChordPlus = 4 };
     static constexpr ChoiceEntry kEntries[] = {
-        { "off",    "Off"    },
-        { "octave", "Octave" },
-        { "chord",  "Chord"  },
-        { "answer", "Answer" }
+        { "off",        "Off"     },
+        { "octave",     "Octave"  },
+        { "chord",      "Chord"   },
+        { "answer",     "Answer"  },
+        { "chord_plus", "Chord +" }
     };
     static constexpr int kCount = sizeof(kEntries) / sizeof(kEntries[0]);
-    static_assert(Answer + 1 == kCount, "PhrLayer out of sync.");
+    static_assert(ChordPlus + 1 == kCount, "PhrLayer out of sync.");
+
+    /** The order the panel lists them in; a stored value is the index above. */
+    static constexpr int kMenu[] = { Off, Octave, Chord, ChordPlus, Answer };
+    static_assert(sizeof(kMenu) / sizeof(kMenu[0]) == kCount, "PhrLayer::kMenu lists every layer once.");
+
+    /** Whether the layer does anything for the part (Off does nothing). Stab is
+     *  a chord itself: Chord and Chord + are for the other parts. It has no
+     *  Answer. */
+    static constexpr bool works(int layer, int part)
+    {
+        return part == PhrPart::Stab ? layer == Octave : layer != Off;
+    }
 }
 
 // ── Sequencer note division ──

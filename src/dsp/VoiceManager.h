@@ -52,6 +52,8 @@ public:
                             "any" used to do. Every caller that means an external
                             key therefore has to name its channel. */
     void noteOff(int note, int sourceId = -1, bool forceRelease = false, int mpeChannel = 0);
+    /** Note-off for what sounds on an internal line (StrandId, >= 0). */
+    void endLine(int strandId);
     /** End every sounding note.
 
         @param cutSound  true = CC 120 All Sound Off, the GUI panic button, and

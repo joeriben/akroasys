@@ -25,14 +25,21 @@ namespace PhraseModel
 
 static constexpr int kMaxBarSteps   = 16;              // 1/16 grid
 static constexpr int kMaxMotifSteps = 2 * kMaxBarSteps; // Len 2
-static constexpr int kMaxVoices     = 4;               // R 3 5 7
-static constexpr int kMaxEvents     = 256;             // per rendered bar
+static constexpr int kMaxVoices     = 7;               // R 3 5 6 7 9 11
+static constexpr int kMaxEvents     = 384;             // per rendered bar
+static constexpr int kMaxWideSpan   = 31;              // semitones, lowest to highest voice
 static constexpr int kMaxPhraseBars = 16;              // Bars 16
 
 enum class Part : int { Bass = 0, Riff, Lead, Stab };
 enum class Harm : int { Pedal = 0, Keys, Chords };
 enum class Form : int { Loop = 0, AAAB, AABA, ABAB };
-enum class Layer : int { Off = 0, Octave, Chord, Answer };
+/** ChordPlus is Chord in a wide voicing (voiceChordWide). Neither does anything
+ *  for Stab, which is the chord already. */
+enum class Layer : int { Off = 0, Octave, Chord, Answer, ChordPlus };
+/** Which tones the chords have above the root, any of them together. */
+enum class Ext : int { None = 0, T3 = 1, T5 = 2, T6 = 4, T7 = 8, T9 = 16, T11 = 32, Triad = T3 | T5, All = 63 };
+constexpr Ext  operator|(Ext a, Ext b) { return static_cast<Ext>(static_cast<int>(a) | static_cast<int>(b)); }
+constexpr bool has(Ext e, Ext tone)    { return (static_cast<int>(e) & static_cast<int>(tone)) != 0; }
 
 /** What a step IS (§3.4). Approach directions name the motion INTO the
  *  target: ApproachUp comes from the scale step below T and rises into it. */
@@ -51,7 +58,7 @@ enum class Fn : std::uint8_t
     Count
 };
 
-enum Member : std::uint8_t { Root = 0, Third = 1, Fifth = 2, Seventh = 3 };
+enum Member : std::uint8_t { Root = 0, Third = 1, Fifth = 2, Seventh = 3, Ninth = 4, Eleventh = 5, Sixth = 6 };
 
 struct Slot
 {
@@ -113,8 +120,9 @@ struct Config
     Part  part        = Part::Bass;
     Harm  harm        = Harm::Pedal;
     std::array<int, 4> chordDegrees { 1, 0, 0, 0 };  // 0 = empty slot, 1.. = scale degree
+    std::array<int, 4> chordDegreesB {};            // the form's B parts'; none in play: as chordDegrees
     int   chordRateBars = 1;                        // 1 | 2 | 4
-    bool  ext7        = false;
+    Ext   ext         = Ext::Triad;
     int   len         = 1;
     int   stepsPerBar = 16;
     int   pulses      = 4;
@@ -129,18 +137,20 @@ struct Config
     int   scaleRoot   = 9;                          // pitch class (A)
     float gate        = 0.8f;                       // 0.1..1
     float shuffle     = 0.0f;                       // 0..0.75
-    int   transpose   = 0;                          // Seq Octave, semitones
+    int   transpose   = 0;                          // the Part's Oct, semitones
 
     bool operator==(const Config& o) const;
     bool operator!=(const Config& o) const { return !(*this == o); }
 };
 
-/** A chord: root pitch class plus the interval above it for R 3 5 7
- *  (−1 = the member is absent). */
+/** A chord: root pitch class plus the interval above it for each Member,
+ *  all within the octave (a 9 is 1..3, an 11 4..6; −1 = the member is
+ *  absent). A line plays them there, beside the others; a chord's voicing
+ *  puts the 9 and the 11 above. */
 struct Chord
 {
     int rootPc = 0;
-    std::array<int, kMaxVoices> iv { 0, -1, -1, -1 };
+    std::array<int, kMaxVoices> iv { 0, -1, -1, -1, -1, -1, -1 };
     bool operator==(const Chord& o) const { return rootPc == o.rootPc && iv == o.iv; }
 };
 
@@ -176,46 +186,62 @@ int scaleDistance(int a, int b, std::uint16_t mask);
 int degreeCount(int scaleType);
 bool chordsAvailable(int scaleType);   // false for chromatic (Off)
 
-/** Chord on a 0-based scale degree: stacked alternate steps for heptatonic
- *  scales, tertian bands for the others, R + 5 for chromatic. */
-Chord chordForDegree(int degree0, int scaleType, int scaleRoot, bool ext7);
+/** Chord on a 0-based scale degree, with the tones of `ext` the scale has:
+ *  its steps above the degree for heptatonic scales, tertian bands for the
+ *  others, R + 5 whatever `ext` for chromatic. */
+Chord chordForDegree(int degree0, int scaleType, int scaleRoot, Ext ext);
+
+/** The key's tonic chord, whatever the loop. */
+Chord tonicChord(const Config& cfg);
 
 /** Chord from held keys: lowest key is the root; held pitch classes fill the
- *  tertian bands, leftovers fill empty members (sus4 → 4 as third). */
+ *  tertian bands of R 3 5 7, leftovers fill empty members (sus4 → 4 as
+ *  third). */
 Chord chordFromKeys(int lowestNote, std::uint16_t pcMask);
 
 /** The chord-loop slots in play, in order; returns their count (0 → Pedal). */
 int activeChordSlots(const Config& cfg, std::array<int, 4>& degrees0);
+/** The same of the B slots, whatever the form; 0: the B parts have no chords
+ *  of their own. */
+int activeChordSlotsB(const Config& cfg, std::array<int, 4>& degrees0);
 
 /** Scale degree (0-based) of the chord sounding in `bar` for the Pedal and
- *  Chords sources: the loop's slot for the bar, 0 (the tonic) for Pedal and
- *  for a loop with no slot in play. */
+ *  Chords sources: the loop's slot for the bar, in the form's B parts the B
+ *  slots' where any is in play (§3.3); 0 (the tonic) for Pedal and for a loop
+ *  with no slot in play. */
 int chordDegreeForBar(const Config& cfg, int bar);
 
-/** Chord sounding in `bar` for the Pedal and Chords sources. */
+/** Chord sounding in `bar` for the Pedal and Chords sources: of the bar's
+ *  degree, with the tones of Ext its function in the key and among the chords
+ *  around it leaves it (§3.3): 3, 5 and 7 always, a 6 (13), 9 or 11 where jazz
+ *  harmony plays it. */
 Chord chordForBar(const Config& cfg, int bar);
 
-/** Roman-numeral description of a degree's triad for the UI. The seventh is
- *  left out: Ext shows it, for every slot at once, except where the scale
- *  has none above the degree or the 7 it stacks there is a sixth. */
+/** Roman-numeral description of a degree's triad for the UI. What Ext makes
+ *  of it is left out: Ext shows it, for every slot at once, except where the
+ *  scale has none above the degree or the 7 it stacks there is a sixth. */
 struct ChordLabel
 {
     int  numeral    = 1;      // 1..7
     int  accidental = 0;      // −1 flat, +1 sharp
     int  third      = -1;     // semitones above the root, −1 none
     int  fifth      = -1;
-    int  seventh    = -1;     // the 7 under Ext = 7 (9, 10, 11), −1 none or Ext = 3
-    bool ext7       = false;  // Ext = 7: a missing 7 is marked
+    int  sixth      = -1;     // the others: of those Ext asks for, −1 none
+    int  seventh    = -1;
+    int  ninth      = -1;
+    int  eleventh   = -1;
+    Ext  ext        = Ext::Triad;   // what it asks for and the scale lacks is marked
 };
-/** Default label (numeral 1, no members) for chromatic, which has no degrees. */
-ChordLabel chordLabel(int degree0, int scaleType, bool ext7);
+/** The degree, whatever its function leaves of Ext. Default label (numeral 1,
+ *  no members) for chromatic, which has no degrees. */
+ChordLabel chordLabel(int degree0, int scaleType, Ext ext);
 /** The label as UTF-8 text: ♭/♯, the numeral (lower case on a minor third),
  *  then ° (diminished), + (augmented), 5 (open fifth, no third), 6 when
  *  Ext's 7 is a major sixth over a triad that is not diminished (over one
  *  it is the °7), sus2 / sus4, or no3, and ♭5 / ♯5 for a fifth the triad's
  *  name does not imply, or no5 when the scale has no fifth above the
- *  degree, and no7 when Ext asks for a seventh the scale does not have
- *  there. The order is chordNameText's: double harmonic iii6 is Em6.
+ *  degree, and no7 (no6, no9, no7,9 …) when Ext asks for one the scale does
+ *  not have there. The order is chordNameText's: double harmonic iii6 is Em6.
  *  Aeolian: i ii° ♭III iv v ♭VI ♭VII. */
 std::string chordLabelText(const ChordLabel& l);
 
@@ -227,16 +253,34 @@ int tonicNote(int anchor, int scaleRoot);
 /** Root note of a chord, placed nearest to the tonic: [tonic − 5, tonic + 6]. */
 int chordRootNote(const Chord& c, int tonic);
 /** The member `c` sounds for `member`: itself, or for a member the chord
- *  lacks its fallback (7 → R an octave up, 3 → 5 → R, 5 → 3 → R), adding
- *  the octave the fallback adds to `octave`. */
+ *  lacks its fallback (7 → 6 → R an octave up, 6 → 7 → 5 → 3 → R, 3 → 5 → R,
+ *  5 → 3 → R, 9 → R, 11 → 3 → 5 → R), adding the octave the fallback adds to
+ *  `octave`. */
 int soundingMember(const Chord& c, int member, int& octave);
 /** A chord member at an octave, as soundingMember() sounds it. */
 int chordToneNote(const Chord& c, int member, int octave, int tonic);
 
 /** Close-position voicing of `c` whose lowest note lies in
  *  [anchor − 6, anchor + 6], chosen for least movement from `prev` (or nearest
- *  to the anchor when prevCount == 0). Returns the voice count. */
+ *  to the anchor when prevCount == 0). R 3 5 6 7 lie within an octave, in any
+ *  inversion but, under a 9 or 11, the one with the root on top; a 9 and an
+ *  11 lie above them, a ninth or more above the root. Every tone of the chord
+ *  sounds. Returns the voice count. */
 int voiceChord(const Chord& c, int anchor, const int* prev, int prevCount, int* out);
+
+/** Wide voicing of `c` (Chord +), from the close position by drop voicings:
+ *  voices counted from the top go down an octave.
+ *   - up to three tones: drop 2; four or five: drop 2 and 4, in any inversion,
+ *     lowest note in [anchor − 12, anchor];
+ *   - with a 9 or 11: the root alone at the bottom, in [anchor − 15,
+ *     anchor], and at least a fourth above it the other tones, up to four in
+ *     drop 2, more in drop 2 and 4, in any inversion. An inversion with two
+ *     neighbours a semitone apart only where all have some.
+ *  Every tone of the chord sounds.
+ *  Chosen for least movement from `prev`, under a 9 or 11 with the root's
+ *  counted twice; when prevCount == 0 the root position, under a 9 or 11
+ *  the narrowest inversion, near anchor − 6. */
+int voiceChordWide(const Chord& c, int anchor, const int* prev, int prevCount, int* out);
 
 // ─── Motif (§3.2, §3.6, §3.8) ───────────────────────────────────────────────
 
@@ -320,7 +364,7 @@ struct Event
 enum class Tone : std::uint8_t
 {
     None = 0,   // no chord tone: a rest, a silenced step, an embellishment
-    Root, Third, Fifth, Seventh,
+    Root, Third, Fifth, Seventh, Ninth, Eleventh, Sixth,   // Member's order
     Second,     // scale degree 2: the open cadence over a tonic pedal (§3.7)
                 // where it is no chord tone
     Chord,      // Stab: the whole chord
@@ -329,15 +373,15 @@ enum class Tone : std::uint8_t
 
 /** A sounding chord tone as the view names it: by the interval the chord's
  *  name (chordNameText) gives that member. A sus chord's third is its 2 or
- *  4, a sixth in the seventh's place its 6 (the °7's 7), a member outside
- *  the triad / seventh vocabulary the extension its interval is (held keys:
- *  Cadd9's D is a 9). Second: the open cadence's scale degree 2 (§3.7)
+ *  4, a sixth in the seventh's place its 6 (the °7's 7), a 9 or 11 the one
+ *  its interval is, a member outside that vocabulary the extension its
+ *  interval is (held keys: Cadd9's D is a 9). Second: the open cadence's scale degree 2 (§3.7)
  *  where it is no chord tone. */
 enum class ToneLabel : std::uint8_t
 {
     None = 0,
     Root, Second, Third, Fourth, Fifth, Sixth, Seventh,
-    Flat9, Ninth, Sharp9, Eleventh, Sharp11, Flat13, Major7,
+    Flat9, Ninth, Sharp9, Eleventh, Sharp11, Flat13, Major7, Flat6, Flat11, Thirteenth,
     Count
 };
 
@@ -374,7 +418,7 @@ struct BarRender
     int    viewSteps = 0;
     int    lastNote = -1, prevNote = -1;   // main line P and PP after the bar
     bool   endsHeld = false;               // the last main note slides into the next bar
-    std::array<int, kMaxVoices> lastVoicing { -1, -1, -1, -1 };
+    std::array<int, kMaxVoices> lastVoicing {};
     int    lastVoicingCount = 0;
     Chord  chord {};                       // chord at the bar start (for the view)
 };
@@ -413,8 +457,9 @@ void renderBar(const RenderInput& in, BarRender& out);
 void entryNotes(const Config& cfg, const Motif& motif, const Motif& nextPhraseMotif,
                 int bar, double barLenQ, const Chord* keysChord, BarRender& scratch, int& p, int& pp);
 
-/** Stab / Chord-layer voicing of the chord loop at `bar`, voice-led over two
- *  laps of the loop so it does not depend on where playback started. */
+/** Stab / Chord-layer voicing of the chord loop at `bar`, voice-led round
+ *  the loop so it does not depend on where playback started; wide
+ *  for the ChordPlus layer. */
 int voicingForBar(const Config& cfg, int bar, int anchor, int* out);
 
 // ─── View text (§4) ─────────────────────────────────────────────────────────
@@ -427,8 +472,8 @@ std::string pitchClassName(int pc);
 std::string noteNameText(int note);
 
 /** The chord as a chord symbol: root, then m / ° / ø / +, the seventh (7,
- *  maj7, or 6 for a sixth in its place, °7 over a diminished triad), sus2 /
- *  sus4, 5 for root and fifth alone, (♭5) / (♯5) for a fifth the name does
+ *  maj7, or 6 for a sixth without one, °7 over a diminished triad; a sixth
+ *  beside it is a 13), sus2 / sus4, 5 for root and fifth alone, (♭5) / (♯5) for a fifth the name does
  *  not imply, add… for a member outside that vocabulary (only held keys
  *  make one), no3 / no5 for a member the chord lacks. Am, F, G7, Bø7, C5,
  *  Dm(maj7), Esus4no5. */

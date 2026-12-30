@@ -431,8 +431,10 @@ Shared:
 | `part`      | string | the part whose controls the panel shows: `"bass"`, `"riff"`, `"lead"`, `"stab"` | `"bass"` |
 | `harmony`   | string | `"pedal"`, `"keys"`, `"chords"` | `"pedal"` |
 | `chord1`..`chord4` | string | `"off"` or a scale degree `"1"`..`"7"` | `"1"`, `"off"`, `"off"`, `"off"` |
+| `chordB1`..`chordB4` | string | the same for the B parts of `form`; all `"off"`: they play `chord1`..`chord4` | `"off"` |
 | `chordRate` | string | bars per chord: `"1"`, `"2"`, `"4"` | `"1"` |
-| `ext7`      | bool   | | `false` |
+| `ext3`, `ext5` | bool | whether the chords have the scale's 3 and 5 | `true` |
+| `ext6`, `ext7`, `ext9`, `ext11` | bool | the same for its 6, 7, 9 and 11 | `false` |
 | `bars`      | string | phrase length in bars: `"4"`, `"8"`, `"16"` | `"8"` |
 | `form`      | string | `"loop"`, `"aaab"`, `"aaba"`, `"abab"` | `"aaab"` |
 | `arpPart`   | string | the part the arpeggiator took last, as `part` | absent: none yet |
@@ -448,20 +450,31 @@ A part:
 | `rotation`  | int    | 0..31 | 0 |
 | `variation` | float  | 0..1 | 0 |
 | `evolve`    | float  | 0..1 | 0 |
-| `layer`     | string | `"off"`, `"octave"`, `"chord"`, `"answer"` | `"off"` |
+| `velocity`  | float  | 0..1, a factor on the velocities of the part's notes; 0 is silent | 1 |
+| `layer`     | string | `"off"`, `"octave"`, `"chord"`, `"answer"`, `"chord_plus"` | `"off"` |
 | `slide`     | float  | 0..1 | 0 |
+| `octave`    | string | `"-2"`, `"-1"`, `"0"`, `"+1"`, `"+2"` | absent: `sequencer.octaveShift` |
 | `motif`     | object | the stored motif, below | the empty motif |
+| `used`      | bool   | written only as `false`: a part never switched on, here for the velocity it was given | `true` |
 
-An absent key restores its default (3.1.1). A part absent from `parts` is one
-that was never switched on: it is off, with its defaults and the empty motif.
-The block absent from a full preset restores all defaults and the empty
-motifs; absent from a `.t5seq` it leaves the phrase sequencer as it is.
+An absent key restores its default (3.1.1), `octave` excepted: the parts
+played at Step's octave until they got their own, so a part without the key
+takes `sequencer.octaveShift`. v3.2.0-beta.0 wrote of the `ext` keys only
+`ext7`, and its chords always had 3 and 5, which are the defaults here. Builds
+of 2026-12-29, between two releases, wrote one string `ext` for all tones
+(`"3"` = 3 5, `"5"` = 5, `"6"` = 3 5 6, `"7"` = 3 5 7, `"9"` = 3 5 7 9, `"11"` =
+3 5 7 9 11); where it is present it counts instead of the switches, and it is
+not written any more. A session state migrates the same way from their
+`phr_ext`. A part absent from `parts` is one that was never switched on: it is
+off, with its defaults and the empty motif. The block absent from a full preset
+restores all defaults and the empty motifs; absent from a `.t5seq` it leaves
+the phrase sequencer as it is.
 
 v3.2.0-beta.0 played one part at a time and wrote no `parts`: `part` named the
 part, and its values and `motif` stood in `phraseSeq` itself. A block without
 `parts` loads that way, the named part on and the others off. The exporter
 still writes the shown part's values and motif there beside `parts`, so that
-version plays the shown part.
+version plays the shown part, at `sequencer.octaveShift`.
 
 **The motif** is not a parameter. The session state holds the same JSON per
 part in its `phraseMotifs` attribute (`{"bass": {…}, …}`). A motif body:

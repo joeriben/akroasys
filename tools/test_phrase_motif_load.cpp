@@ -124,8 +124,11 @@ bool loadReplacesMotif(Load load)
         // An APVTS dump of 2026-03/04: no phrase parameters, no seq_engine.
         std::vector<const char*> newer {
             PID::seqEngine, PID::phrHarm, PID::phrChord1, PID::phrChord2, PID::phrChord3,
-            PID::phrChord4, PID::phrChordRate, PID::phrExt7, PID::phrBars, PID::phrForm
+            PID::phrChord4, PID::phrChordB1, PID::phrChordB2, PID::phrChordB3, PID::phrChordB4,
+            PID::phrChordRate, PID::phrBars, PID::phrForm
         };
+        for (const auto& tone : PhrExt::kTones)
+            newer.push_back(tone.id);
         for (const auto& ids : PID::phrParts)
             for (const char* id : ids.all())
                 newer.push_back(id);

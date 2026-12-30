@@ -171,7 +171,8 @@ choice `seq_engine` is not a transport and stays as saved; a state from
 before it carries the bool `gen_seq_running`, which the restore migrates
 (on → Gen, off → Step). A state from when one Phrase part played at a time
 carries `phr_part` and one set of values, which the restore gives to that
-part. The phrase parts' stored motifs are not parameters and travel as the
+part; one without the parts' own octaves gives its `seq_octave` to the parts
+it has in use. The phrase parts' stored motifs are not parameters and travel as the
 XML attribute `phraseMotifs` (JSON, one motif per part in the format of
 `docs/PRESET_FORMAT.md` §3.4), beside `phraseShownPart` and `phraseArpPart`.
 

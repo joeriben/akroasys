@@ -1049,6 +1049,17 @@ public:
         repaint();
     }
 
+    float getInlineMaxFont() const { return inlineMaxFont; }
+    /** The largest text an inline bar uses; its height may ask for less. For a
+     *  bar too narrow for its label and value at the usual 13. */
+    void setInlineMaxFont(float size)
+    {
+        size = juce::jmax(9.0f, size);
+        if (juce::approximatelyEqual(size, inlineMaxFont)) return;
+        inlineMaxFont = size;
+        repaint();
+    }
+
     /** Poly-AT-style inline bar: the slider becomes a full-width LinearBar with
         the label drawn inline-left and the value inline-right (over the fill),
         like AftertouchBar/VelocityBar. The child slider stays as the (invisible)
@@ -1281,6 +1292,7 @@ private:
     LabelMode labelMode = LabelMode::Off;
     bool labelIsBand = false;   // render label as a trackCol@0.7 section-header band
     bool inlineLabel = false;   // Poly-AT-style: bar fill + inline label/value, no side cells
+    float inlineMaxFont = 13.0f;   // setInlineMaxFont
     ControlMode controlMode = ControlMode::Horizontal;
     std::function<void()> onLabelClick;
 
@@ -1346,7 +1358,7 @@ private:
             g.fillRect(b.withWidth(static_cast<float>(static_cast<double>(b.getWidth()) * prop)));
         }
 
-        const float fs = juce::jlimit(9.0f, 13.0f, b.getHeight() * 0.58f);
+        const float fs = juce::jlimit(9.0f, inlineMaxFont, b.getHeight() * 0.58f);
         g.setFont(juce::FontOptions(fs));
         // Reserve the value's measured width on the RIGHT, a small gap, then let
         // the label fill the remaining LEFT span (clipped). On a narrow bar the

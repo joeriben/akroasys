@@ -73,9 +73,10 @@ bool getOneShotCopyDragSource(const juce::var& description, int& srcStep, int& s
     return false;
 }
 
-// The chord-loop slots' parameters, in slot order.
+// The chord slots' parameters, in slot order, then the B parts'.
 constexpr const char* kPhraseChordPIDs[] = {
-    PID::phrChord1, PID::phrChord2, PID::phrChord3, PID::phrChord4
+    PID::phrChord1, PID::phrChord2, PID::phrChord3, PID::phrChord4,
+    PID::phrChordB1, PID::phrChordB2, PID::phrChordB3, PID::phrChordB4
 };
 
 template <size_t N>
@@ -674,7 +675,7 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
     {
         octShiftBtns[i].setButtonText(seqOctItems[i]);
         styleSwitchButton(octShiftBtns[i], kSeqCol);
-        octShiftBtns[i].setTooltip("Octave shift for the Step and Phrase sequences");
+        octShiftBtns[i].setTooltip("Octave shift for the Step sequence");
         octShiftBtns[i].setClickingTogglesState(true);
         octShiftBtns[i].setRadioGroupId(2004);
         octShiftBtns[i].onClick = [this, i] { octShiftHidden.setSelectedId(i + 1); };
@@ -913,6 +914,9 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
         static const char* kDomPIDs[kNumExtraStrands] = {
             PID::gen2Dominance, PID::gen3Dominance, PID::gen4Dominance, PID::gen5Dominance
         };
+        static const char* kVelPIDs[kNumExtraStrands] = {
+            PID::gen2Velocity, PID::gen3Velocity, PID::gen4Velocity, PID::gen5Velocity
+        };
 
         juce::StringArray divItems;
         for (const auto& e : StrandDivMult::kEntries) divItems.add(e.label);
@@ -955,7 +959,15 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
             }
             strandOctaveSliders[i].onValueChange();   // initial toggle sync
 
-            // Gravity: full-module-width inline bar (Poly-AT style), 0..1.
+            // Vel and Gravity: inline bars (Poly-AT style), half the module each.
+            strandVelRows[i] = std::make_unique<SliderRow>("Vel",
+                [](double v) { return juce::String(juce::roundToInt(v * 100)) + "%"; }, kSeqFill);
+            strandVelRows[i]->setInlineLabel(true);
+            strandVelRows[i]->getSlider().setTooltip(sName + " velocity: how hard its notes are struck, silent at 0");
+            addAndMakeVisible(*strandVelRows[i]);
+            strandVelA[i] = std::make_unique<SA>(apvts, kVelPIDs[i], strandVelRows[i]->getSlider());
+            strandVelRows[i]->updateValue();
+
             // (Display name "Gravity" per BJ 2026-07-16; param IDs and preset
             // keys keep "dominance".)
             strandDomRows[i] = std::make_unique<SliderRow>("Gravity",
@@ -999,31 +1011,46 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
     genScaleTypeA = std::make_unique<CA>(apvts, PID::scaleType, genScaleTypeBox);
 
     // ── Phrase mode controls (docs/PHRASE_SEQ_CONCEPT.md §4) ──
-    // Three rows: the parts and what the shown one has of its own; key, octave
-    // and phrase, which all parts share, and the motif actions; the harmony.
+    // Three rows: the parts and what the shown one has of its own; key and
+    // phrase, which all parts share, with the shown one's octave and the motif
+    // actions; the harmony.
     // Dark green like Gen: generated, not hand-written. The chord combos are
     // built before the switches whose onSelect relabels them, since an
     // attachment selects at construction.
     {
-        static_assert(std::size(kPhraseChordPIDs) == kNumChordSlots);
+        static_assert(std::size(kPhraseChordPIDs) == 2 * kNumChordSlots);
         const auto chordItems = choiceLabels(PhrChord::kEntries);   // relabelled per scale
-        for (int i = 0; i < kNumChordSlots; ++i)
+        styleTag(phrChordBTag, "B");
+        addAndMakeVisible(phrChordBTag);
+        for (int i = 0; i < 2 * kNumChordSlots; ++i)
         {
             auto& box = phrChordBoxes[static_cast<size_t>(i)];
             box.addItemList(chordItems, 1);
             styleSeqCombo(box);
-            box.setTooltip("Chord slot " + juce::String(i + 1) + ": a degree of the key, or - for none. "
-                           "The slots in play loop, one chord per Rate bars (Harm = Chords)");
+            box.setTooltip(i < kNumChordSlots
+                ? "Chord slot " + juce::String(i + 1) + ": a degree of the key, or - for none. "
+                  "The slots in play loop, one chord per Rate bars (Harm = Chords)"
+                : "Chord slot " + juce::String(i + 1 - kNumChordSlots) + " of the form's B parts, which "
+                  "play these instead of the first four. More of them than a B part has room for go on "
+                  "in the next one. All on -: B plays the first four too");
             addAndMakeVisible(box);
             phrChordA[static_cast<size_t>(i)] = std::make_unique<CA>(apvts, kPhraseChordPIDs[i], box);
         }
 
-        phrLayerBox.addItemList(choiceLabels(PhrLayer::kEntries), 1);
+        // An item's id is its layer + 1; the menu has an order of its own.
+        for (const int layer : PhrLayer::kMenu)
+            phrLayerBox.addItem(PhrLayer::kEntries[layer].label, layer + 1);
         styleSeqCombo(phrLayerBox);
         phrLayerBox.setTooltip("A second line: Octave doubles the line an octave away, Chord plays the "
-                               "chord on its heads (not with Stab), Answer is a second motif heard in "
-                               "the B parts of the form");
-        phrLayerBox.onChange = [this] { refreshPhraseLayerItems(); };
+                               "chord on its heads, Chord + the same in wide voicings, Answer is a "
+                               "second motif heard in the B parts of the form. Stab, a chord itself, "
+                               "has only Octave");
+        phrLayerBox.onChange = [this]
+        {
+            if (phrLayerA != nullptr && ! phrLayerFromParam)
+                phrLayerA->setValueAsCompleteGesture(static_cast<float>(phrLayerBox.getSelectedId() - 1));
+            refreshPhraseLayerItems();
+        };
         addAndMakeVisible(phrLayerBox);
 
         phrFormBox.addItemList(choiceLabels(PhrForm::kEntries), 1);
@@ -1039,11 +1066,14 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
         {
             auto& b = phrPartBtns[static_cast<size_t>(i)];
             b.setButtonText(PhrPart::kEntries[i].label);
-            styleSwitchButton(b, kSeqFill);
+            styleSwitchButton(b, kSeqCol);
             b.setTooltip("Bass, Riff and Lead are lines, Stab plays chords; the filled ones play "
                          "together. Click one to add it and show its settings; click the framed "
-                         "one to switch it off or on. All parts share the Voice Count");
+                         "one to switch it off or on. Hold a filled one and slide up or down for "
+                         "its velocity, at the bottom it is silent. All parts share the Voice Count");
             b.onClick = [this, i] { processorRef.phrasePartClicked(i); refreshPhraseParts(); };
+            b.velocity = apvts.getParameter(PID::phrParts[i].velocity);
+            b.onVelocitySlide = [this] { refreshPhraseParts(); if (phraseView) phraseView->poll(); };
             addAndMakeVisible(b);
         }
 
@@ -1057,21 +1087,39 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
             "Bars per chord of the chord slots");
         phrRateA = std::make_unique<CA>(apvts, PID::phrChordRate, phrRateSwitch.hidden);
 
-        // Ext is a Bool: the hidden combo's two items are false and true.
-        setupPhraseSwitch(phrExtSwitch, "Ext", { "3", "7" }, 2023,
-            "Chords as triads (3) or with their seventh (7)");
-        phrExtSwitch.onSelect = [this] { refreshPhraseChordSlots(); };
-        phrExtA = std::make_unique<CA>(apvts, PID::phrExt7, phrExtSwitch.hidden);
+        // A switch per tone, any of them on together: no radio group, and each
+        // segment is its own parameter's.
+        styleTag(phrExtSwitch.tag, "Ext");
+        addAndMakeVisible(phrExtSwitch.tag);
+        for (int i = 0; i < PhrExt::kCount; ++i)
+        {
+            auto btn = std::make_unique<juce::TextButton>(PhrExt::kTones[i].label);
+            styleSwitchButton(*btn, kSeqFill);
+            btn->setTooltip("The chords' notes above the root, any of them together, all from the "
+                            "scale. Stab and the Chord layers play them at once, Riff and Lead from "
+                            "the next Dice. A 6, 9 or 11 that jazz harmony avoids on a chord, by its "
+                            "function in the key and in the chord slots, is left out there. No effect "
+                            "on chords from held keys and with the Chromatic scale");
+            btn->setClickingTogglesState(true);
+            btn->onClick = [this] { refreshPhraseChordSlots(); };
+            addAndMakeVisible(*btn);
+            phrExtA[static_cast<size_t>(i)] = std::make_unique<BA>(apvts, PhrExt::kTones[i].id, *btn);
+            phrExtSwitch.segments.push_back(std::move(btn));
+        }
 
         setupPhraseSwitch(phrLenSwitch, "Len", choiceLabels(PhrLen::kEntries), 2024,
             "Motif length in bars");
+
+        juce::StringArray octLabels;
+        for (const auto& e : SeqOctave::kEntries) octLabels.add(e.label);
+        setupPhraseSwitch(phrOctSwitch, "Oct", octLabels, 2026,
+            "Octave shift of the framed part");
 
         setupPhraseSwitch(phrBarsSwitch, "Bars", choiceLabels(PhrBars::kEntries), 2025,
             "Phrase length in bars; the form divides it into quarters");
         phrBarsA = std::make_unique<CA>(apvts, PID::phrBars, phrBarsSwitch.hidden);
 
         styleTag(phrKeyTag, "Key");     addAndMakeVisible(phrKeyTag);
-        styleTag(phrOctTag, "Oct");     addAndMakeVisible(phrOctTag);
         styleTag(phrLayerTag, "Layer"); addAndMakeVisible(phrLayerTag);
         styleTag(phrFormTag, "Form");   addAndMakeVisible(phrFormTag);
 
@@ -1095,7 +1143,7 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
                 "ratchet, drop, added in that order");
         makeRow(phrEvolveRow, "Evolve", pct,
                 "How many motif steps change their note at each phrase boundary; the rhythm "
-                "stays. 0 is a locked loop");
+                "stays. 0 holds the line as it is");
 
         auto styleAction = [this](juce::TextButton& b, const juce::String& tip)
         {
@@ -1109,7 +1157,7 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
         styleAction(phrUndoBtn, "Back to the framed part's motif before its last Dice, Keep or From Step; "
                                 "press again to redo");
         styleAction(phrFromStepBtn, "Take the step pattern (up to its first two bars) as the framed part's motif and "
-                                    "set Len, Pulses and Rot to match. Needs a step switched on");
+                                    "set Len, Pulses, Rot and Oct to match. Needs a step switched on");
         // Each action can change whether there is something to undo.
         phrDiceBtn.onClick     = [this] { processorRef.phraseDice();      phrUndoBtn.setEnabled(processorRef.canPhraseUndo()); };
         phrKeepBtn.onClick     = [this] { processorRef.phraseKeep();      phrUndoBtn.setEnabled(processorRef.canPhraseUndo()); };
@@ -1121,6 +1169,7 @@ SequencerPanel::SequencerPanel(T5ynthProcessor& p)
         // combo, so its onChange is free; it also fires when the attachment
         // follows automation or a load.
         genScaleTypeBox.onChange = [this] { refreshPhraseChordSlots(); };
+        phrFormBox.onChange      = [this] { refreshPhraseChordSlots(); };
         refreshPhraseChordSlots();
     }
 
@@ -1396,15 +1445,15 @@ void SequencerPanel::setupPhraseSwitch(PhraseSwitch& sw, const juce::String& tag
     };
 }
 
-int SequencerPanel::phraseSwitchWidth(PhraseSwitch& sw, int rowH)
+int SequencerPanel::phraseSwitchWidth(PhraseSwitch& sw, int rowH, int tight)
 {
     int w = tagWidth(sw.tag);
     for (auto& seg : sw.segments)
-        w += labelButtonWidth(*seg, rowH);
+        w += labelButtonWidth(*seg, rowH) - tight;
     return w;
 }
 
-void SequencerPanel::layoutPhraseSwitch(PhraseSwitch& sw, juce::Rectangle<int>& row, int rowH)
+void SequencerPanel::layoutPhraseSwitch(PhraseSwitch& sw, juce::Rectangle<int>& row, int rowH, int segmentW, int tight)
 {
     sw.tag.setBounds(row.removeFromLeft(juce::jmin(tagWidth(sw.tag), row.getWidth())));
     const int n = static_cast<int>(sw.segments.size());
@@ -1415,7 +1464,8 @@ void SequencerPanel::layoutPhraseSwitch(PhraseSwitch& sw, juce::Rectangle<int>& 
         if (i > 0)     edges |= juce::Button::ConnectedOnLeft;
         if (i < n - 1) edges |= juce::Button::ConnectedOnRight;
         seg.setConnectedEdges(edges);
-        seg.setBounds(row.removeFromLeft(juce::jmin(labelButtonWidth(seg, rowH), row.getWidth())));
+        const int w = segmentW > 0 ? segmentW : labelButtonWidth(seg, rowH) - tight;
+        seg.setBounds(row.removeFromLeft(juce::jmin(w, row.getWidth())));
     }
     sw.frame = n > 0 ? sw.segments.front()->getBounds().getUnion(sw.segments.back()->getBounds())
                      : juce::Rectangle<int>{};
@@ -1423,10 +1473,10 @@ void SequencerPanel::layoutPhraseSwitch(PhraseSwitch& sw, juce::Rectangle<int>& 
 
 std::vector<juce::Component*> SequencerPanel::phraseControls()
 {
-    // Phrase-only controls. Key and Oct are the shared scale boxes and octave
-    // switch, which resized() shows for Phrase alongside these.
+    // Phrase-only controls. Key is the shared scale boxes, which resized()
+    // shows for Phrase alongside these.
     std::vector<juce::Component*> c {
-        &phrPartTag, &phrKeyTag, &phrOctTag, &phrLayerTag, &phrFormTag, &phrLayerBox, &phrFormBox,
+        &phrPartTag, &phrKeyTag, &phrLayerTag, &phrFormTag, &phrChordBTag, &phrLayerBox, &phrFormBox,
         phrSlideRow.get(), phrPulsesRow.get(), phrRotationRow.get(),
         phrVariationRow.get(), phrEvolveRow.get(),
         &phrDiceBtn, &phrKeepBtn, &phrUndoBtn, &phrFromStepBtn
@@ -1435,7 +1485,7 @@ std::vector<juce::Component*> SequencerPanel::phraseControls()
         c.push_back(&b);
     for (auto& box : phrChordBoxes)
         c.push_back(&box);
-    for (auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
+    for (auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch, &phrOctSwitch })
     {
         c.push_back(&sw->tag);
         for (auto& seg : sw->segments)
@@ -1444,26 +1494,36 @@ std::vector<juce::Component*> SequencerPanel::phraseControls()
     return c;
 }
 
-// Both refreshes run from combo onChange handlers, so they read the combos,
-// never getRawParameterValue(): JUCE notifies a parameter's listeners in
-// reverse order of registration (AudioProcessorParameter::
-// sendValueChangedMessageToListeners), so for a change made on the message
-// thread (a preset load, From Step writing Len/Pulses/Rot) the attachment
-// sets its combo, and the combo calls onChange, before the APVTS adapter
-// has stored the new value. The attachments' combos already hold it.
-// Called on events only (Harm, Ext, scale type, Layer, another part shown, construction), never
-// per tick; none of the calls below repaints when nothing changes.
+// Both refreshes run from combo onChange and button onClick handlers, so they
+// read the combos and buttons, never getRawParameterValue(): JUCE notifies a
+// parameter's listeners in reverse order of registration
+// (AudioProcessorParameter::sendValueChangedMessageToListeners), so for a
+// change made on the message thread (a preset load, From Step writing
+// Len/Pulses/Rot) the attachment sets its combo or button, which calls its
+// handler, before the APVTS adapter has stored the new value. The attachments'
+// controls already hold it.
+// Called on events only (Harm, Ext, scale type, Form, Layer, another part shown,
+// construction), never per tick; none of the calls below repaints when nothing
+// changes.
 void SequencerPanel::refreshPhraseChordSlots()
 {
     const int scaleType = juce::jmax(0, genScaleTypeBox.getSelectedItemIndex());
     const bool hasChords = PhraseModel::chordsAvailable(scaleType);
     const int degrees    = PhraseModel::degreeCount(scaleType);
-    const bool ext7      = phrExtSwitch.hidden.getSelectedItemIndex() == 1;
+    int tones = 0;
+    for (size_t i = 0; i < phrExtSwitch.segments.size(); ++i)
+        if (phrExtSwitch.segments[i]->getToggleState()) tones |= 1 << i;
+    const auto ext       = static_cast<PhraseModel::Ext>(tones);   // the same order: phraseConfigFromParams
     const bool slotsInPlay = phrHarmSwitch.hidden.getSelectedItemIndex() == PhrHarm::Chords
                              && hasChords;
+    // What does nothing at the moment is dimmed and can be set all the same.
+    constexpr float kDim = 0.45f;
+    const float slotAlpha  = slotsInPlay ? 1.0f : kDim;
+    const float slotAlphaB = phrFormBox.getSelectedItemIndex() != PhrForm::Loop ? slotAlpha : kDim;
 
-    for (auto& box : phrChordBoxes)
+    for (size_t i = 0; i < phrChordBoxes.size(); ++i)
     {
+        auto& box = phrChordBoxes[i];
         // Read before relabelling: every relabel ends by re-selecting, so the
         // shown text matches its item here (getSelectedId() is 0 otherwise).
         const int selectedId = box.getSelectedId();
@@ -1475,7 +1535,7 @@ void SequencerPanel::refreshPhraseChordSlots()
                 text = juce::String(d);   // chromatic: no degrees, no chords
             else if (inScale)
                 text = juce::String::fromUTF8(PhraseModel::chordLabelText(
-                           PhraseModel::chordLabel(d - 1, scaleType, ext7)).c_str());
+                           PhraseModel::chordLabel(d - 1, scaleType, ext)).c_str());
             else
                 text = "(" + juce::String(d) + ")";   // beyond a pentatonic's five
             box.changeItemText(d + 1, text);
@@ -1484,13 +1544,80 @@ void SequencerPanel::refreshPhraseChordSlots()
         // Re-selecting shows the relabelled text (setSelectedId compares the
         // text too) without writing the parameter.
         box.setSelectedId(selectedId, juce::dontSendNotification);
-        box.setEnabled(slotsInPlay);
-        // The panel's combo look barely changes when disabled; dim it like
-        // the BPM bar under an external clock.
-        box.setAlpha(slotsInPlay ? 1.0f : 0.45f);
+        box.setAlpha(i < static_cast<size_t>(kNumChordSlots) ? slotAlpha : slotAlphaB);
     }
+    phrChordBTag.setAlpha(slotAlphaB);
     for (auto& seg : phrRateSwitch.segments)
-        seg->setEnabled(slotsInPlay);
+        seg->setAlpha(slotAlpha);
+    // Held keys and the chromatic scale make their own chords.
+    const bool extInPlay = hasChords && phrHarmSwitch.hidden.getSelectedItemIndex() != PhrHarm::Keys;
+    for (auto& seg : phrExtSwitch.segments)
+        seg->setAlpha(extInPlay ? 1.0f : kDim);
+}
+
+SequencerPanel::PartButton::~PartButton()
+{
+    endSlide();
+}
+
+void SequencerPanel::PartButton::showVelocity(float v)
+{
+    if (juce::approximatelyEqual(v, shownVelocity)) return;
+    shownVelocity = v;
+    const auto fill = phraseVelocityColour(kSeqCol, v);
+    setColour(buttonOnColourId, fill);   // repaints
+    setColour(textColourOnId, switchBoxSelectedTextColour(fill));
+}
+
+void SequencerPanel::PartButton::mouseDown(const juce::MouseEvent& e)
+{
+    canSlide = velocity != nullptr && getToggleState() && ! e.mods.isPopupMenu();
+    juce::TextButton::mouseDown(e);
+}
+
+void SequencerPanel::PartButton::mouseDrag(const juce::MouseEvent& e)
+{
+    constexpr int   kStart  = 8;        // px up or down that make a hold a slide, not a click that slipped
+    constexpr float kTravel = 120.0f;   // px from none to full
+
+    const int fromPress = e.getDistanceFromDragStartY();
+    if (! sliding && canSlide && std::abs(fromPress) >= kStart)
+    {
+        sliding = true;
+        slideValue = velocity->getValue();
+        // Measured from where the slide begins: no jump, and nothing of a fast
+        // move is lost.
+        slideY = e.position.y - static_cast<float>(fromPress - (fromPress > 0 ? kStart : -kStart));
+        setState(buttonNormal);   // released over the button it is not a click
+        velocity->beginChangeGesture();
+    }
+    if (! sliding)
+    {
+        juce::TextButton::mouseDrag(e);
+        return;
+    }
+    const float moved = (slideY - e.position.y) * (e.mods.isShiftDown() ? kFineDragScale : 1.0f);
+    slideY = e.position.y;
+    slideValue = juce::jlimit(0.0f, 1.0f, slideValue + moved / kTravel);
+    if (velocity->getValue() != slideValue)
+    {
+        velocity->setValueNotifyingHost(slideValue);
+        if (onVelocitySlide) onVelocitySlide();
+    }
+}
+
+void SequencerPanel::PartButton::mouseUp(const juce::MouseEvent& e)
+{
+    endSlide();
+    juce::TextButton::mouseUp(e);
+}
+
+void SequencerPanel::PartButton::endSlide()
+{
+    canSlide = false;
+    if (! sliding) return;
+    sliding = false;
+    velocity->endChangeGesture();
 }
 
 void SequencerPanel::PartButton::paintButton(juce::Graphics& g, bool over, bool down)
@@ -1498,6 +1625,9 @@ void SequencerPanel::PartButton::paintButton(juce::Graphics& g, bool over, bool 
     juce::TextButton::paintButton(g, over, down);
     if (shown)
     {
+        // The dark line inside sets the frame off from a fill as light as it.
+        g.setColour(kBg);
+        g.drawRect(getLocalBounds(), 4);
         g.setColour(kSeqCol);
         g.drawRect(getLocalBounds(), 2);
     }
@@ -1512,6 +1642,7 @@ void SequencerPanel::refreshPhraseParts()
     {
         auto& b = phrPartBtns[static_cast<size_t>(i)];
         b.setToggleState(processorRef.isPhrasePartOn(i), juce::dontSendNotification);
+        b.showVelocity(processorRef.getPhrasePartVelocity(i));
         if (b.shown != (i == shown))
         {
             b.shown = i == shown;
@@ -1528,14 +1659,22 @@ void SequencerPanel::attachPhrasePart(int part)
     // write that into the part shown until now.
     phrLayerA.reset();
     phrLenA.reset();
+    phrOctA.reset();
     for (auto* a : { &phrSlideA, &phrPulsesA, &phrRotationA, &phrVariationA, &phrEvolveA })
         a->reset();
 
     phrAttachedPart = part;
     auto& apvts = processorRef.getValueTreeState();
     const auto& ids = PID::phrParts[part];
-    phrLayerA = std::make_unique<CA>(apvts, ids.layer, phrLayerBox);
+    // Not a ComboBoxAttachment, which takes an item's place for the value.
+    phrLayerA = std::make_unique<juce::ParameterAttachment>(*apvts.getParameter(ids.layer), [this](float layer)
+    {
+        const juce::ScopedValueSetter<bool> fromParam(phrLayerFromParam, true);
+        phrLayerBox.setSelectedId(juce::roundToInt(layer) + 1, juce::sendNotificationSync);
+    });
+    phrLayerA->sendInitialUpdate();
     phrLenA   = std::make_unique<CA>(apvts, ids.len, phrLenSwitch.hidden);
+    phrOctA   = std::make_unique<CA>(apvts, ids.octave, phrOctSwitch.hidden);
     auto attach = [&apvts](std::unique_ptr<SA>& a, const char* id, SliderRow& row)
     {
         a = std::make_unique<SA>(apvts, id, row.getSlider());
@@ -1546,18 +1685,20 @@ void SequencerPanel::attachPhrasePart(int part)
     attach(phrRotationA,  ids.rotation,  *phrRotationRow);
     attach(phrVariationA, ids.variation, *phrVariationRow);
     attach(phrEvolveA,    ids.evolve,    *phrEvolveRow);
+    // A Stab motif is a rhythm: Evolve has no note to change in it.
+    phrEvolveRow->setAlpha(part == PhrPart::Stab ? 0.45f : 1.0f);
     refreshPhraseLayerItems();
 }
 
 void SequencerPanel::refreshPhraseLayerItems()
 {
-    // Stab plays the chord already: its Chord layer does nothing. Not
-    // offered for Stab, and dimmed when it is set there all the same (a load,
-    // automation).
-    const bool stab = phrAttachedPart == PhrPart::Stab;
-    const bool chordLayer = phrLayerBox.getSelectedItemIndex() == PhrLayer::Chord;
-    phrLayerBox.setItemEnabled(PhrLayer::Chord + 1, ! stab);
-    phrLayerBox.setAlpha(stab && chordLayer ? 0.45f : 1.0f);
+    // Stab is a chord itself: Chord and Chord + are not offered for it. A layer
+    // that does nothing for its part is dimmed when it is set all the same (a
+    // load, automation, Stab's Answer).
+    const int layer = phrLayerBox.getSelectedId() - 1;
+    for (const int chord : { PhrLayer::Chord, PhrLayer::ChordPlus })
+        phrLayerBox.setItemEnabled(chord + 1, phrAttachedPart != PhrPart::Stab);
+    phrLayerBox.setAlpha(layer <= PhrLayer::Off || PhrLayer::works(layer, phrAttachedPart) ? 1.0f : 0.45f);
 }
 
 void SequencerPanel::mouseDoubleClick(const juce::MouseEvent& e)
@@ -1781,7 +1922,7 @@ void SequencerPanel::paint(juce::Graphics& g)
     }
     for (int i = 0; i < kNumExtraStrands; ++i)
         paintSwitchBoxBorder(g, strandOctSwitchBounds[i]);
-    for (const auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
+    for (const auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch, &phrOctSwitch })
         paintSwitchBoxBorder(g, sw->frame);
 
     // Harmony box card (gen-mode left column) + the thin divider above the voices.
@@ -2051,22 +2192,23 @@ void SequencerPanel::resized()
         // toggle buttons (strandOctBtns) are shown.
         for (int b = 0; b < kStrandOctBtns; ++b)
             strandOctBtns[i][b].setVisible(genModeActive);
+        strandVelRows[i]->setVisible(genModeActive);
         strandDomRows[i]->setVisible(genModeActive);
     }
 
     // Step-mode-only controls (step row 2): unified Steps slider, preset
     // management. Hidden in gen mode, which has its own Steps (with FIX), and
-    // in Phrase mode. The octave switch is Step's and Phrase's (Phrase's Oct).
+    // in Phrase mode, whose parts have an octave switch of their own.
     seqStepsRow->setVisible(stepModeActive);
     presetBox.setVisible(stepModeActive);
     seqSaveBtn.setVisible(stepModeActive);
     seqLoadBtn.setVisible(stepModeActive);
     for (int i = 0; i < kNumOctShiftBtns; ++i)
-        octShiftBtns[i].setVisible(stepModeActive || phraseModeActive);
+        octShiftBtns[i].setVisible(stepModeActive);
 
     for (auto* c : phraseControls())
         c->setVisible(phraseModeActive);
-    for (auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch })
+    for (auto* sw : { &phrHarmSwitch, &phrRateSwitch, &phrExtSwitch, &phrLenSwitch, &phrBarsSwitch, &phrOctSwitch })
         sw->frame = {};   // set below only when Phrase is laid out
 
     // Reset gen-mode frames/divider; set below only when laid out (gen mode on),
@@ -2081,8 +2223,10 @@ void SequencerPanel::resized()
         strandOctSwitchBounds[i] = {};
     genRangeSwitchBounds = {};
 
-    // The octave switchbox [-2 .. +2]: Step's row 2 and Phrase's row P2.
-    const int octW = kNumOctShiftBtns * (compactTopRow ? 20 : 24);
+    // The octave switchbox [-2 .. +2]: Step's row 2. The Phrase parts' in row P2
+    // has the same segments; as wide as the other switches' it squeezed Form.
+    const int octSegW = compactTopRow ? 20 : 24;
+    const int octW = kNumOctShiftBtns * octSegW;
     auto layoutOctShift = [this](juce::Rectangle<int> octArea)
     {
         const int octBtnW = octArea.getWidth() / kNumOctShiftBtns;
@@ -2204,7 +2348,7 @@ void SequencerPanel::resized()
         // ── Strand modules (full width, below the divider): S1 (dummy) + S2..S5,
         //    five equal slots. Each real module is three rows:
         //      Row 1: [Sx enable] [Role ~50%] [Tempo/Div rest]
-        //      Row 2: Dominance inline slider, full module width
+        //      Row 2: [Vel] [Gravity] inline sliders, half the module each
         //      Row 3: octave switchbox [-2..+2], full module width
         //    S1 is a display-only placeholder drawn in paint() (no params). ──
         {
@@ -2245,8 +2389,19 @@ void SequencerPanel::resized()
 
                 module.removeFromTop(intraGap);
 
-                // Row 2: Dom inline slider, full module width.
-                strandDomRows[i]->setBounds(module.removeFromTop(vRowH));
+                // Row 2: [Vel left half] [Gravity right half]
+                auto r2 = module.removeFromTop(vRowH);
+                strandVelRows[i]->setBounds(r2.removeFromLeft((r2.getWidth() - gap) / 2));
+                r2.removeFromLeft(gap);
+                strandDomRows[i]->setBounds(r2);
+                // Half the module is less than "Gravity" and its value need at
+                // the row's own text size in a middling window: both take the
+                // size at which they fit.
+                float fs = 13.0f;
+                while (fs > 9.0f && measureTextWidth("Gravity", fs) + measureTextWidth("0.00", fs) + 14 > r2.getWidth())
+                    fs -= 0.5f;
+                strandVelRows[i]->setInlineMaxFont(fs);
+                strandDomRows[i]->setInlineMaxFont(fs);
 
                 module.removeFromTop(intraGap);
 
@@ -2320,7 +2475,8 @@ void SequencerPanel::resized()
         // ═══ Phrase mode ═══ (docs/PHRASE_SEQ_CONCEPT.md §4)
         //   P1: Part, and the framed part's Layer · Slide · Len · Pulses · Rot ·
         //       Var · Evolve
-        //   P2: Key · Oct · Bars · Form, which all parts share · actions
+        //   P2: Key · Bars · Form, which all parts share · the framed part's Oct
+        //       (between Key and Bars) and actions
         //   P3: Harm · four chord slots · Rate · Ext, shared too
         // Switches, combos and buttons get their content's width; the inline
         // sliders share what is left in their row, in proportion to the
@@ -2395,7 +2551,7 @@ void SequencerPanel::resized()
         }
         area.removeFromTop(g);
 
-        // ── P2: key, octave and phrase of all parts; the motif actions at the end ──
+        // ── P2: key and phrase of all parts, the framed one's octave; the motif actions at the end ──
         {
             auto row = area.removeFromTop(rH);
             // Actions from the right: [Dice][Keep][Undo] [From Step].
@@ -2408,8 +2564,7 @@ void SequencerPanel::resized()
             genScaleRootBox.setBounds(row.removeFromLeft(juce::jmin(44, row.getWidth())));   row.removeFromLeft(g);
             genScaleTypeBox.setBounds(row.removeFromLeft(juce::jmin(88, row.getWidth())));
             row.removeFromLeft(groupGap);
-            placeTag(phrOctTag, row);
-            layoutOctShift(row.removeFromLeft(juce::jmin(octW, row.getWidth())));
+            layoutPhraseSwitch(phrOctSwitch, row, rH, octSegW);
             row.removeFromLeft(groupGap);
             layoutPhraseSwitch(phrBarsSwitch, row, rH);
             row.removeFromLeft(groupGap);
@@ -2421,19 +2576,26 @@ void SequencerPanel::resized()
         // ── P3: over which harmony ──
         {
             auto row = area.removeFromTop(rH);
+            const int gap = 6;   // as P1: the chord slots need every pixel for their names
             layoutPhraseSwitch(phrHarmSwitch, row, rH);
-            row.removeFromLeft(groupGap);
+            row.removeFromLeft(gap);
             // Rate and Ext from the right; the chord slots share the middle.
+            // Their segments are a figure or two each: tight ones where the
+            // slots need the room for their names.
+            const int tight = area.getWidth() < 1000 ? 7 : 0;
             auto right = row.removeFromRight(juce::jmin(row.getWidth(),
-                phraseSwitchWidth(phrRateSwitch, rH) + groupGap + phraseSwitchWidth(phrExtSwitch, rH)));
-            layoutPhraseSwitch(phrRateSwitch, right, rH);
-            right.removeFromLeft(groupGap);
-            layoutPhraseSwitch(phrExtSwitch, right, rH);
-            row.removeFromRight(groupGap);
-            const int slotW = juce::jmin(100, (row.getWidth() - (kNumChordSlots - 1) * g) / kNumChordSlots);
-            for (auto& box : phrChordBoxes)
+                phraseSwitchWidth(phrRateSwitch, rH, tight) + gap + phraseSwitchWidth(phrExtSwitch, rH, tight)));
+            layoutPhraseSwitch(phrRateSwitch, right, rH, 0, tight);
+            right.removeFromLeft(juce::jmin(gap, right.getWidth()));
+            layoutPhraseSwitch(phrExtSwitch, right, rH, 0, tight);
+            row.removeFromRight(gap);
+            // The B parts' slots follow behind their tag, all eight alike wide.
+            const int slotsW = row.getWidth() - tagWidth(phrChordBTag) - (2 * kNumChordSlots - 1) * g;
+            const int slotW = juce::jlimit(0, 72, slotsW / (2 * kNumChordSlots));
+            for (int i = 0; i < 2 * kNumChordSlots; ++i)
             {
-                box.setBounds(row.removeFromLeft(juce::jmax(0, juce::jmin(slotW, row.getWidth()))));
+                if (i == kNumChordSlots) placeTag(phrChordBTag, row);
+                phrChordBoxes[static_cast<size_t>(i)].setBounds(row.removeFromLeft(juce::jmin(slotW, row.getWidth())));
                 row.removeFromLeft(juce::jmin(g, row.getWidth()));
             }
         }

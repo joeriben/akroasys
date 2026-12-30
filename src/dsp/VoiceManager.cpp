@@ -354,7 +354,14 @@ void VoiceManager::noteOn(int note, float velocity, bool isBind, float glideMs,
             // Also not "both sequencers": the generative one never emits Glide or
             // Bind at all (GenerativeSequencer: Articulation::Normal,
             // unconditional), so this branch is unreachable from it.
-            if (vi.isActive() && ! vi.isReleasing() && sourceMatches && originMatches
+            //
+            // Nor may it be one a pedal alone still holds: its note is over. The
+            // slide would take the held tone away and leave the line's note on
+            // the pedal's mark, to be cut when the pedal comes up. Reached when
+            // a line comes back from velocity 0 in the middle of a slide.
+            const bool onPedalOnly = sustainedVoice[static_cast<size_t>(i)]
+                                  || sostenutoReleasedVoice[static_cast<size_t>(i)];
+            if (vi.isActive() && ! vi.isReleasing() && ! onPedalOnly && sourceMatches && originMatches
                 && vi.noteOnTimestamp >= maxTs)
             {
                 maxTs = vi.noteOnTimestamp;
@@ -590,6 +597,18 @@ void VoiceManager::noteOff(int note, int sourceId, bool forceRelease, int mpeCha
 
     // Update gain: held voice count decreased (releasing voices don't count).
     updateGainTarget();
+}
+
+void VoiceManager::endLine(int strandId)
+{
+    if (strandId < 0) return;
+    for (int i = 0; i < MAX_VOICES; ++i)
+    {
+        const auto& v = voices[static_cast<size_t>(i)];
+        if (i != droneVoiceIndex && v.isActive() && ! v.isReleasing()
+            && voiceSourceId[static_cast<size_t>(i)] == strandId)
+            noteOff(v.getCurrentNote(), strandId);
+    }
 }
 
 void VoiceManager::allNotesOff(bool cutSound)

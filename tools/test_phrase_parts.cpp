@@ -13,18 +13,25 @@
 //      pedal rules of a STOP (the main lines follow the damper, the layers do
 //      not); switched on again it plays the onsets it would have played had it
 //      never been off.
-//   c. All four with every Layer: main lines are strands 9..12, layers 16..31,
+//   c. All four with every Layer: main lines are strands 9..12, layers 16..43,
 //      never the computer keyboard's 15; the voices carry those ids and none
 //      hangs after a STOP.
 //   d. All four off: nothing plays and the bar start still comes once per bar.
 //   e. phrasePartClicked: another part is shown and switched on; the shown one
-//      toggles; a part never used takes the shown part's values and motif, a
-//      used one keeps its own.
-//   f. Preset and host state round-trip four motifs, 32 parameters, the shown
+//      toggles; a part never used takes the shown part's values and motif, its
+//      velocity aside, a used one keeps its own.
+//   f. Preset and host state round-trip four motifs, 40 parameters, the shown
 //      part, the arpeggiator's part, and that a part was never used.
 //   g. Files of the one-part sequencer (v3.2.0-beta.0): the part they name is
 //      on with their values and motif, the others off; a state saved after the
 //      load holds none of the eight old parameters.
+//   i. Each part's octave moves that part alone, and Step's moves none; From
+//      Step takes Step's octave along, Phrase -> Step sounds as the part did;
+//      files from when the parts shared Step's octave give it to the parts
+//      they have in use.
+//   j. Velocity: a part's scales its own notes, layer included, and no other
+//      line's; the arpeggio of that part and the session log have it; Gen's S2
+//      to S5 have one each, S1 none.
 //   (Also: a session log gets the note-off of a note the arpeggiator takes
 //   away; an engine switch with the arp on leaves the arpeggio's note alone.)
 //   h. The arpeggiator takes one part's line and keeps it while that part is
@@ -74,7 +81,8 @@ void check(const std::string& what, bool ok)
 int mainStrand(int part) { return StrandId::PhraseMain + part; }
 bool isLayerOf(int strand, int part)
 {
-    return strand >= StrandId::PhraseLayer + 4 * part && strand < StrandId::PhraseLayer + 4 * part + 4;
+    const int first = StrandId::PhraseLayer + StrandId::kPhraseLayerVoices * part;
+    return strand >= first && strand < first + StrandId::kPhraseLayerVoices;
 }
 bool isOf(int strand, int part) { return strand == mainStrand(part) || isLayerOf(strand, part); }
 
@@ -226,7 +234,7 @@ struct Rig
     int soundingPart(int part)
     {
         int n = sounding(mainStrand(part));
-        for (int v = 0; v < 4; ++v) n += sounding(StrandId::PhraseLayer + 4 * part + v);
+        for (int v = 0; v < StrandId::kPhraseLayerVoices; ++v) n += sounding(StrandId::PhraseLayer + StrandId::kPhraseLayerVoices * part + v);
         return n;
     }
     int soundingAll()
@@ -299,14 +307,16 @@ bool sameMotif(const PhraseModel::Motif& a, const PhraseModel::Motif& b)
 
 PhraseModel::Motif motifOf(T5ynthProcessor& p, int part) { return p.getPhraseSequencer(part).getStoredMotif(); }
 
-using Values = std::array<float, 32>;
+constexpr int kOwn = static_cast<int>(PID::phrParts[0].all().size());   // `on` first
+constexpr int kAll = 4 * kOwn;
+using Values = std::array<float, kAll>;
 
-const char* pidAt(int i) { return PID::phrParts[i / 8].all()[static_cast<size_t>(i % 8)]; }
+const char* pidAt(int i) { return PID::phrParts[i / kOwn].all()[static_cast<size_t>(i % kOwn)]; }
 
 Values values(Rig& r)
 {
     Values v {};
-    for (int i = 0; i < 32; ++i) v[static_cast<size_t>(i)] = r.get(pidAt(i));
+    for (int i = 0; i < kAll; ++i) v[static_cast<size_t>(i)] = r.get(pidAt(i));
     return v;
 }
 
@@ -315,7 +325,7 @@ bool near(float a, float b) { return std::abs(a - b) < 1.0e-4f; }
 bool sameValues(const Values& a, const Values& b)
 {
     bool ok = true;
-    for (int i = 0; i < 32; ++i)
+    for (int i = 0; i < kAll; ++i)
         if (! near(a[static_cast<size_t>(i)], b[static_cast<size_t>(i)]))
         {
             std::printf("    %s: %.4f / %.4f\n", pidAt(i), a[static_cast<size_t>(i)], b[static_cast<size_t>(i)]);
@@ -324,11 +334,22 @@ bool sameValues(const Values& a, const Values& b)
     return ok;
 }
 
-/** The seven values of one part equal the seven of another. */
-bool sameSeven(const Values& a, int partA, const Values& b, int partB)
+/** What one part has of its own, its switch aside, equals another's. */
+bool sameOwn(const Values& a, int partA, const Values& b, int partB)
 {
-    for (int k = 1; k < 8; ++k)
-        if (! near(a[static_cast<size_t>(8 * partA + k)], b[static_cast<size_t>(8 * partB + k)]))
+    for (int k = 1; k < kOwn; ++k)
+        if (! near(a[static_cast<size_t>(kOwn * partA + k)], b[static_cast<size_t>(kOwn * partB + k)]))
+            return false;
+    return true;
+}
+
+/** As sameOwn, the velocity aside: what a part takes over from another. */
+bool sameLine(const Values& a, int partA, const Values& b, int partB)
+{
+    const auto& ids = PID::phrParts[partA];
+    for (int k = 1; k < kOwn; ++k)
+        if (ids.all()[static_cast<size_t>(k)] != ids.velocity
+            && ! near(a[static_cast<size_t>(kOwn * partA + k)], b[static_cast<size_t>(kOwn * partB + k)]))
             return false;
     return true;
 }
@@ -344,6 +365,8 @@ void setOwnValues(Rig& r, int i)
     r.set(id.rotation, static_cast<float>(1 + 2 * i));
     r.set(id.variation, 0.2f + 0.19f * static_cast<float>(i));
     r.set(id.evolve, 0.25f + 0.18f * static_cast<float>(i));
+    r.set(id.octave, static_cast<float>(i < 2 ? i : i + 1));
+    r.set(id.velocity, 0.9f - 0.15f * static_cast<float>(i));
 }
 
 // ── a ──────────────────────────────────────────────────────────────────────
@@ -532,6 +555,226 @@ void offAndOnAgain()
     }
 }
 
+/** Evolve turned while playing: the line it was turned on goes on for as long
+ *  as playback does, also through the part being off, and every playback
+ *  starts from the stored motif. */
+void evolveTurned()
+{
+    std::printf("b2. Evolve turned while playing\n");
+    const auto& id = PID::phrParts[kRiff];
+    const auto setUp = [&](Rig& r, float evolve)
+    {
+        r.on(kRiff, true);
+        r.on(kBass, false);
+        r.set(PID::phrBars, 0.0f);
+        r.set(id.pulses, 11.0f);
+        r.set(id.variation, 0.0f);   // it varies phrases of the same line
+        r.set(id.evolve, evolve);
+        r.p.phraseParts.part(kRiff).dice(r.p.phraseConfigFromParams(kRiff), 0x5eed1234u);
+        r.p.phraseParts.part(kRiff).setStoredMotif(r.p.phraseParts.part(kRiff).getStoredMotif());
+    };
+    const auto onsets = [](const Rig& r, long from, long to, long shift)
+    {
+        // An onset on a block boundary may fall on the sample before it.
+        auto v = pick(r.ev, [&](const Ev& e) { return e.on && isOf(e.strand, kRiff) && e.at + 1 >= from && e.at + 1 < to; });
+        for (auto& e : v) { e.at = (e.at + 1 - shift) / (kBar / 16); e.artic = 0; }   // on 16ths
+        return v;
+    };
+    // Evolve 1 up to phrase 2, 0 from there: the line stands from phrase 3 on.
+    const auto play = [&](Rig& r)
+    {
+        r.start();
+        r.blocks(barBlocks(9));
+        r.set(id.evolve, 0.0f);
+        r.blocks(barBlocks(12) - barBlocks(9));
+    };
+    Rig ref;
+    setUp(ref, 1.0f);
+    const auto stored = motifOf(ref.p, kRiff);
+    play(ref);
+    ref.blocks(barBlocks(20) - barBlocks(12));
+    Rig still;
+    setUp(still, 0.0f);
+    still.start();
+    still.blocks(barBlocks(20));
+    const long phrase = 4L * kBar;
+    // The phrase's last three bars: its first enters from the phrase before.
+    const auto tail = [&](const Rig& r, int p) { return onsets(r, p * phrase + kBar, (p + 1) * phrase, p * phrase); };
+    check("  the riff plays", tail(ref, 2).size() > 10);
+    check("  Evolve had changed the line", tail(ref, 2) != tail(still, 2));
+    check("  at 0 the line stands as it was", tail(ref, 3) == tail(ref, 2) && tail(ref, 4) == tail(ref, 2));
+    check("  the stored motif is untouched", sameBody(motifOf(ref.p, kRiff), stored));
+
+    {
+        Rig r;
+        setUp(r, 1.0f);
+        play(r);
+        r.blocks(barBlocks(1.3));
+        r.on(kRiff, false);
+        r.blocks(barBlocks(2.1));
+        r.on(kRiff, true);
+        r.blocks(barBlocks(20) - barBlocks(12) - barBlocks(1.3) - barBlocks(2.1));
+        check("  the part off and on: the same line goes on", tail(r, 4) == tail(ref, 4));
+    }
+    // Our own transport, and ours under a host that stops and starts.
+    {
+        Rig r;
+        setUp(r, 1.0f);
+        play(r);
+        r.blocks(30);
+        r.stop();
+        r.blocks(20);
+        const long from = r.at;
+        r.start();
+        r.blocks(barBlocks(8));
+        check("  Stop and Start: the stored motif again",
+              onsets(r, from, from + 2 * phrase, from) == onsets(still, 0, 2 * phrase, 0));
+    }
+    {
+        // Stopped with the part off, it has a line to forget too.
+        Rig r;
+        setUp(r, 1.0f);
+        play(r);
+        r.on(kRiff, false);
+        r.blocks(30);
+        r.stop();
+        r.blocks(20);
+        r.on(kRiff, true);
+        r.blocks(3);
+        const long from = r.at;
+        r.start();
+        r.blocks(barBlocks(8));
+        check("  Stop with the part off, on again, Start: the stored motif again",
+              onsets(r, from, from + 2 * phrase, from) == onsets(still, 0, 2 * phrase, 0));
+    }
+    {
+        Rig r;
+        setUp(r, 1.0f);
+        r.syncToHost();
+        play(r);
+        r.blocks(barBlocks(8));
+        const bool held = tail(r, 4) == tail(ref, 4);
+        r.head.playing = false;
+        r.blocks(20);
+        r.head.ppq = 0.0;
+        r.head.playing = true;
+        const long from = r.at;
+        r.blocks(barBlocks(8));
+        check("  under a host: the line stands", held);
+        check("  the host stops and starts at 0: the stored motif again",
+              onsets(r, from, from + 2 * phrase, from) == onsets(still, 0, 2 * phrase, 0));
+    }
+    {
+        // A bounce: the host prepares anew and plays from the start, with no
+        // block in between that says it had stopped.
+        Rig r;
+        setUp(r, 1.0f);
+        r.syncToHost();
+        play(r);
+        r.blocks(30);
+        r.p.prepareToPlay(kRate, kBlock);
+        r.head.ppq = 0.0;
+        const long from = r.at;
+        r.blocks(barBlocks(8));
+        check("  the host prepares anew and plays from 0: the stored motif again",
+              onsets(r, from, from + 2 * phrase, from) == onsets(still, 0, 2 * phrase, 0));
+    }
+    {
+        // A part used for the first time takes over the line that plays.
+        Rig r;
+        setUp(r, 1.0f);
+        r.p.setPhraseShownPart(kRiff);
+        play(r);
+        r.blocks(barBlocks(2));
+        r.p.phrasePartClicked(kLead);
+        r.p.setPhraseShownPart(kRiff);
+        const auto lead = motifOf(r.p, kLead);
+        r.p.phraseKeep();
+        check("  a part used for the first time takes over the line, not the stored motif",
+              ! sameBody(lead, stored) && sameMotif(lead, motifOf(r.p, kRiff)));
+    }
+    {
+        // Also in the very phrase Evolve was turned in, which still plays with
+        // the value before: that phrase's line, which the riff goes on from.
+        Rig r;
+        setUp(r, 1.0f);
+        r.p.setPhraseShownPart(kRiff);
+        r.start();
+        r.blocks(barBlocks(9));
+        r.set(id.evolve, 0.0f);
+        r.blocks(barBlocks(0.5));
+        r.p.phrasePartClicked(kLead);
+        const auto lead = motifOf(r.p, kLead);
+        r.p.setPhraseShownPart(kRiff);
+        r.p.phraseKeep();
+        check("  used for the first time in the phrase Evolve is turned in: that phrase's line",
+              ! sameBody(lead, stored) && lead.origin == 2 && sameMotif(lead, motifOf(r.p, kRiff)));
+    }
+    {
+        // Off from Start on, Evolve turned meanwhile: on, it plays the line of
+        // one that was on throughout. Its motif was heard before: one never
+        // heard starts where the part comes on.
+        Rig r;
+        setUp(r, 1.0f);
+        r.start();
+        r.blocks(barBlocks(1));
+        r.stop();
+        r.blocks(20);
+        r.on(kRiff, false);
+        r.on(kBass, true);
+        const long from = r.at;
+        play(r);
+        r.blocks(barBlocks(2.1));
+        r.on(kRiff, true);
+        r.blocks(barBlocks(20) - barBlocks(12) - barBlocks(2.1));
+        const long at4 = from + 4 * phrase;
+        check("  off from Start on, on after the turn: the line it would have reached",
+              onsets(r, at4 + kBar, at4 + phrase, at4) == tail(ref, 4));
+    }
+    {
+        // A preset loaded while another one plays with Evolve up.
+        Rig src;
+        setUp(src, 0.0f);
+        const auto json = src.p.exportJsonPreset();
+        Rig r;
+        setUp(r, 1.0f);
+        r.p.phraseParts.part(kRiff).dice(r.p.phraseConfigFromParams(kRiff), 0x0badcafeu);
+        r.start();
+        r.blocks(barBlocks(9));
+        const bool loaded = r.p.importJsonPreset(json);
+        r.blocks(barBlocks(8));
+        r.p.setPhraseShownPart(kRiff);
+        r.p.phraseKeep();
+        check("  a preset loaded while playing plays its own line",
+              loaded && r.p.isPhrasePartOn(kRiff) && sameBody(motifOf(r.p, kRiff), stored));
+    }
+    // Two passes from the start with the same automation play the same.
+    {
+        Rig r;
+        setUp(r, 1.0f);
+        r.syncToHost();
+        r.head.playing = false;
+        r.start();
+        std::vector<Ev> pass[2];
+        for (auto& v : pass)
+        {
+            r.head.playing = false;
+            r.set(id.evolve, 1.0f);
+            r.blocks(20);
+            r.head.ppq = 0.0;
+            r.head.playing = true;
+            const long from = r.at;
+            for (const float e : { 0.7f, 0.2f, 0.0f, 0.9f, 0.4f })
+            {
+                r.blocks(barBlocks(3.5));
+                r.set(id.evolve, e);
+            }
+            v = onsets(r, from, from + 17L * kBar, from);
+        }
+        check("  the same automation from the start twice: the same notes", pass[0].size() > 60 && pass[0] == pass[1]);
+    }
+}
+
 // ── c ──────────────────────────────────────────────────────────────────────
 
 void allFourStrands()
@@ -561,8 +804,8 @@ void allFourStrands()
         for (int v : strands) s += " " + std::to_string(v);
         const std::string name = std::string("  Layer ") + PhrLayer::kEntries[layer].label + ": ";
         std::printf("    Layer %s strands:%s\n", PhrLayer::kEntries[layer].label, s.c_str());
-        const auto inRange = [](int v) { return (v >= 9 && v <= 12) || (v >= 16 && v <= 31); };
-        check(name + "strands are 9..12 and 16..31 only", std::all_of(strands.begin(), strands.end(), inRange));
+        const auto inRange = [](int v) { return (v >= 9 && v <= 12) || (v >= 16 && v <= StrandId::Max); };
+        check(name + "strands are 9..12 and 16..43 only", std::all_of(strands.begin(), strands.end(), inRange));
         check(name + "so are the voices' source ids",
               ! voiceSources.empty() && std::all_of(voiceSources.begin(), voiceSources.end(), inRange));
         check(name + "all four main lines play",
@@ -571,8 +814,8 @@ void allFourStrands()
         for (int i = 0; i < 4; ++i)
         {
             const bool has = std::any_of(strands.begin(), strands.end(), [i](int v) { return isLayerOf(v, i); });
-            // Off has none; a Chord layer adds nothing to Stab's chord.
-            if (layer == PhrLayer::Off || (layer == PhrLayer::Chord && i == kStab)) layers = layers && ! has;
+            // Off has none; Stab, a chord itself, has no Chord layers.
+            if (layer == PhrLayer::Off || ((layer == PhrLayer::Chord || layer == PhrLayer::ChordPlus) && i == kStab)) layers = layers && ! has;
             else if (layer != PhrLayer::Answer) layers = layers && has;
         }
         if (layer == PhrLayer::Answer)
@@ -667,18 +910,20 @@ void clicks()
     const Values v0 = values(r);
     check("  start: Bass on and shown, Riff unused",
           p.getPhraseShownPart() == kBass && p.isPhrasePartOn(kBass) && ! p.isPhrasePartOn(kRiff)
-          && ! sameSeven(v0, kBass, v0, kRiff) && ! sameMotif(motifOf(p, kBass), motifOf(p, kRiff)));
+          && ! sameOwn(v0, kBass, v0, kRiff) && ! sameMotif(motifOf(p, kBass), motifOf(p, kRiff)));
 
     p.phrasePartClicked(kRiff);
     r.blocks(2);
     const Values v1 = values(r);
     check("  a click on Riff shows it and switches it on",
           p.getPhraseShownPart() == kRiff && p.isPhrasePartOn(kRiff) && p.isPhrasePartOn(kBass));
-    check("  never used: it takes the shown part's seven values", sameSeven(v1, kRiff, v0, kBass));
+    check("  never used: it takes the shown part's own values", sameLine(v1, kRiff, v0, kBass));
+    check("  its velocity stays its own", near(r.get(PID::phrParts[kRiff].velocity), 1.0f)
+                                          && near(r.get(PID::phrParts[kBass].velocity), 0.9f));
     check("  and its motif", sameMotif(motifOf(p, kRiff), motifOf(p, kBass)));
     bool others = true;
-    for (int i = 0; i < 32; ++i)
-        if (i / 8 != kRiff) others = others && near(v1[static_cast<size_t>(i)], v0[static_cast<size_t>(i)]);
+    for (int i = 0; i < kAll; ++i)
+        if (i / kOwn != kRiff) others = others && near(v1[static_cast<size_t>(i)], v0[static_cast<size_t>(i)]);
     check("  the other parts' values are untouched", others);
 
     p.phrasePartClicked(kRiff);
@@ -703,9 +948,9 @@ void clicks()
     const Values v3 = values(r);
     p.phrasePartClicked(kRiff);
     Values v3on = v3;
-    v3on[static_cast<size_t>(8 * kRiff)] = 1.0f;
+    v3on[static_cast<size_t>(kOwn * kRiff)] = 1.0f;
     check("  a used part comes back with its own values",
-          p.isPhrasePartOn(kRiff) && sameValues(values(r), v3on) && ! sameSeven(v3, kRiff, v3, kBass));
+          p.isPhrasePartOn(kRiff) && sameValues(values(r), v3on) && ! sameOwn(v3, kRiff, v3, kBass));
     check("  and its own motif", sameMotif(motifOf(p, kRiff), riffOwn)
                                  && ! sameMotif(riffOwn, motifOf(p, kBass)));
 
@@ -717,12 +962,40 @@ void clicks()
     const Values v4 = values(r);
     p.phrasePartClicked(kStab);
     check("  a part switched on before keeps even its default values",
-          p.isPhrasePartOn(kStab) && sameSeven(values(r), kStab, v4, kStab) && ! sameSeven(v4, kStab, v4, kRiff));
+          p.isPhrasePartOn(kStab) && sameOwn(values(r), kStab, v4, kStab) && ! sameOwn(v4, kStab, v4, kRiff));
     // Never on, but set: keeps what was set.
     r.set(PID::phrParts[kLead].pulses, 13.0f);
     const Values v5 = values(r);
     p.phrasePartClicked(kLead);
-    check("  a part with a value of its own keeps it", sameSeven(values(r), kLead, v5, kLead));
+    check("  a part with a value of its own keeps it", sameOwn(values(r), kLead, v5, kLead));
+
+    // The layer goes along where it does something for both parts.
+    const struct { int from, layer, to, want; } takes[] = {
+        { kRiff, PhrLayer::Chord,     kLead, PhrLayer::Chord },  { kRiff, PhrLayer::Answer, kBass, PhrLayer::Answer },
+        { kRiff, PhrLayer::Octave,    kStab, PhrLayer::Octave }, { kStab, PhrLayer::Octave, kRiff, PhrLayer::Octave },
+        { kStab, PhrLayer::ChordPlus, kRiff, PhrLayer::Off },    { kStab, PhrLayer::Chord,  kRiff, PhrLayer::Off },
+        { kStab, PhrLayer::Answer,    kLead, PhrLayer::Off },    { kRiff, PhrLayer::Chord,  kStab, PhrLayer::Off },
+        { kLead, PhrLayer::Answer,    kStab, PhrLayer::Off },    { kRiff, PhrLayer::ChordPlus, kStab, PhrLayer::Off },
+        { kBass, PhrLayer::ChordPlus, kLead, PhrLayer::ChordPlus },
+    };
+    bool layers = true;
+    for (const auto& t : takes)
+    {
+        Rig q;
+        q.p.setPhraseShownPart(t.from);
+        q.on(kBass, false);
+        q.p.phrasePartUsed_[kBass].store(false);
+        q.on(t.from, true);
+        q.set(PID::phrParts[t.from].layer, static_cast<float>(t.layer));
+        q.set(PID::phrParts[t.from].pulses, 9.0f);
+        q.blocks(2);
+        q.p.phrasePartClicked(t.to);
+        const bool ok = static_cast<int>(std::lround(q.get(PID::phrParts[t.to].layer))) == t.want
+                        && near(q.get(PID::phrParts[t.to].pulses), 9.0f) && q.p.isPhrasePartOn(t.to);
+        if (! ok) std::printf("    layer %d from part %d to part %d: %.0f\n", t.layer, t.from, t.to, static_cast<double>(q.get(PID::phrParts[t.to].layer)));
+        layers = layers && ok;
+    }
+    check("  a layer that does nothing for one of the two is not taken over", layers);
 }
 
 /** Never clicked, only automated on: it has played, so it is used. */
@@ -740,9 +1013,9 @@ void usedByAutomation()
         r.blocks(3);
         const Values v = values(r);
         const std::string how = std::string("  on by automation only (") + (running ? "playing" : "stopped") + "): ";
-        check(how + "Bass's values differ from Stab's", ! sameSeven(v, kBass, v, kStab));
+        check(how + "Bass's values differ from Stab's", ! sameOwn(v, kBass, v, kStab));
         r.p.phrasePartClicked(kStab);
-        check(how + "a click keeps Stab's values", sameSeven(values(r), kStab, v, kStab) && r.p.isPhrasePartOn(kStab));
+        check(how + "a click keeps Stab's values", sameOwn(values(r), kStab, v, kStab) && r.p.isPhrasePartOn(kStab));
     }
 }
 
@@ -765,6 +1038,8 @@ Saved makePatch(Rig& r, bool withStab)
         r.p.phraseDice();
         r.blocks(2);
     }
+    // Set from outside, and still never used.
+    if (! withStab) r.set(PID::phrParts[kStab].velocity, 0.4f);
     // The arpeggiator takes Riff, the first one on, and keeps it when Bass joins.
     r.on(kBass, false);
     r.on(kRiff, true);
@@ -814,7 +1089,7 @@ void roundTrip()
         for (int i = 0; i < 4; ++i)
             for (int j = i + 1; j < 4; ++j)
                 distinct = distinct && ! sameMotif(s.m[static_cast<size_t>(i)], s.m[static_cast<size_t>(j)])
-                           && ! sameSeven(s.v, i, s.v, j);
+                           && ! sameOwn(s.v, i, s.v, j);
         check(std::string("  the patch has four different parts") + (withStab ? "" : " (Stab never used)"),
               distinct && s.shown == kLead && s.arp == kRiff && (withStab || s.m[kStab].len == 0));
 
@@ -831,7 +1106,7 @@ void roundTrip()
             if (viaState) r.p.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
             else check(how + "loads", r.p.importJsonPreset(json));
             r.blocks(3);
-            check(how + "the 32 parameters", sameValues(values(r), s.v));
+            check(how + "the 40 parameters", sameValues(values(r), s.v));
             bool motifs = true;
             for (int i = 0; i < 4; ++i)
                 if (! sameMotif(motifOf(r.p, i), s.m[static_cast<size_t>(i)]))
@@ -846,10 +1121,15 @@ void roundTrip()
                   r.p.isPhrasePartUsed(kStab) == withStab);
             if (! withStab)
             {
-                const Values v = values(r);
+                Values v = values(r);
                 r.p.phrasePartClicked(kStab);
+                // Lead's layer aside, which Stab has not (section e).
+                for (int k = 0; k < kOwn; ++k)
+                    if (PID::phrParts[kLead].all()[static_cast<size_t>(k)] == PID::phrParts[kLead].layer
+                        && ! PhrLayer::works(static_cast<int>(std::lround(v[static_cast<size_t>(kOwn * kLead + k)])), kStab))
+                        v[static_cast<size_t>(kOwn * kLead + k)] = static_cast<float>(PhrLayer::Off);
                 check(how + "a click on Stab takes over the shown part",
-                      sameSeven(values(r), kStab, v, kLead) && sameMotif(motifOf(r.p, kStab), s.m[kLead]));
+                      sameLine(values(r), kStab, v, kLead) && sameMotif(motifOf(r.p, kStab), s.m[kLead]));
                 r.p.phrasePartClicked(kStab);
             }
             // The arp takes the saved part again, though Bass is on too.
@@ -899,20 +1179,22 @@ struct Old
 {
     int layer = PhrLayer::Answer, len = 1, pulses = 11, rotation = 5;
     float slide = 0.62f, variation = 0.26f, evolve = 0.93f;
+    int octave = 1;   // Step's, which that version's part played at
 
     bool is(Rig& r, int part) const
     {
         const auto& id = PID::phrParts[part];
         return near(r.get(id.layer), static_cast<float>(layer)) && near(r.get(id.len), static_cast<float>(len))
             && near(r.get(id.pulses), static_cast<float>(pulses)) && near(r.get(id.rotation), static_cast<float>(rotation))
-            && near(r.get(id.slide), slide) && near(r.get(id.variation), variation) && near(r.get(id.evolve), evolve);
+            && near(r.get(id.slide), slide) && near(r.get(id.variation), variation) && near(r.get(id.evolve), evolve)
+            && near(r.get(id.octave), static_cast<float>(octave));
     }
 };
 
 bool atDefaults(Rig& r, int part)
 {
     bool ok = true;
-    for (int k = 1; k < 8; ++k)
+    for (int k = 1; k < kOwn; ++k)
     {
         auto* par = r.p.getValueTreeState().getParameter(PID::phrParts[part].all()[static_cast<size_t>(k)]);
         ok = ok && near(par->getValue(), par->getDefaultValue());
@@ -953,6 +1235,59 @@ void oldFiles()
     static const char* const kOld[] = { "phr_part", "phr_layer", "phr_slide", "phr_len",
                                         "phr_pulses", "phr_rotation", "phr_variation", "phr_evolve" };
     const Old o;
+    {
+        // APVTS saves a node without a value for a parameter at its default.
+        auto xml = juce::AudioProcessor::getXmlFromBinary(fresh.getData(), static_cast<int>(fresh.getSize()));
+        for (int i = 0; i < kAll; ++i)
+            if (auto* node = xml->getChildByAttribute("id", pidAt(i))) xml->removeChildElement(node, true);
+        for (const char* id : kOld) xml->createNewChildElement("PARAM")->setAttribute("id", id);
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+        Rig r, def;
+        dirty(r);
+        r.p.setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        r.blocks(3);
+        const auto& ids = PID::phrParts[kBass];
+        bool defaults = true;
+        for (const char* id : ids.all())
+            if (id != ids.on) defaults = defaults && near(r.get(id), def.get(id));
+        check("  a state with values left out at their default gives Bass the defaults", defaults);
+    }
+    // Ext as v3.2.0-beta.0 has it, the 7's switch over a triad; and as one
+    // choice, whose entries were 3, 5, 6, 7, 9 and 11, each with what it had on.
+    const struct { const char* what; const char* id; const char* value; int want; } exts[] = {   // want: 3 5 6 7 9 11 from the lowest bit
+        { "phr_ext7 on",           "phr_ext7", "1.0", 0b001011 }, { "phr_ext7 off",           "phr_ext7", "0.0", 0b000011 },
+        { "phr_ext7 at default",   "phr_ext7", nullptr, 0b000011 }, { "no Ext at all",        nullptr, nullptr, 0b000011 },
+        { "phr_ext 3",             "phr_ext", "0.0", 0b000011 }, { "phr_ext 5",               "phr_ext", "1.0", 0b000010 },
+        { "phr_ext 6",             "phr_ext", "2.0", 0b000111 }, { "phr_ext 7",               "phr_ext", "3.0", 0b001011 },
+        { "phr_ext 9",             "phr_ext", "4.0", 0b011011 }, { "phr_ext 11",              "phr_ext", "5.0", 0b111011 },
+        { "phr_ext at default",    "phr_ext", nullptr, 0b000011 },
+    };
+    for (const auto& e : exts)
+    {
+        auto xml = juce::AudioProcessor::getXmlFromBinary(fresh.getData(), static_cast<int>(fresh.getSize()));
+        for (const auto& tone : PhrExt::kTones)
+            if (auto* node = xml->getChildByAttribute("id", tone.id)) xml->removeChildElement(node, true);
+        if (e.id != nullptr)
+        {
+            auto* node = xml->createNewChildElement("PARAM");
+            node->setAttribute("id", e.id);
+            if (e.value != nullptr) node->setAttribute("value", e.value);
+        }
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary(*xml, old);
+        Rig r;
+        for (int i = 0; i < PhrExt::kCount; ++i) r.set(PhrExt::kTones[i].id, (e.want >> i) & 1 ? 0.0f : 1.0f);
+        r.blocks(3);
+        r.p.setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        r.blocks(3);
+        juce::MemoryBlock again;
+        r.p.getStateInformation(again);
+        const auto saved = juce::AudioProcessor::getXmlFromBinary(again.getData(), static_cast<int>(again.getSize()));
+        int got = 0;
+        for (int i = 0; i < PhrExt::kCount; ++i) got |= r.get(PhrExt::kTones[i].id) > 0.5f ? 1 << i : 0;
+        check(std::string("  a state with ") + e.what, got == e.want && saved->getChildByAttribute("id", "phr_ext") == nullptr);
+    }
 
     for (int named = 0; named < 4; ++named)
     {
@@ -963,6 +1298,8 @@ void oldFiles()
             auto* ph = parsed.getProperty("phraseSeq", {}).getDynamicObject();
             ph->removeProperty("parts");
             ph->removeProperty("arpPart");
+            ph->removeProperty("octave");
+            parsed.getProperty("sequencer", {}).getDynamicObject()->setProperty("octaveShift", SeqOctave::kEntries[o.octave].key);
             ph->setProperty("part", juce::String(part));
             ph->setProperty("layer", PhrLayer::kEntries[o.layer].key);
             ph->setProperty("slide", o.slide);
@@ -984,7 +1321,7 @@ void oldFiles()
         {
             auto xml = juce::AudioProcessor::getXmlFromBinary(fresh.getData(), static_cast<int>(fresh.getSize()));
             int removed = 0;
-            for (int i = 0; i < 32; ++i)
+            for (int i = 0; i < kAll; ++i)
                 if (auto* node = xml->getChildByAttribute("id", pidAt(i)))
                 { xml->removeChildElement(node, true); ++removed; }
             const double vals[] = { double(named), double(o.layer), double(o.slide), double(o.len),
@@ -995,6 +1332,10 @@ void oldFiles()
                 node->setAttribute("id", kOld[i]);
                 node->setAttribute("value", vals[i]);
             }
+            if (auto* node = xml->getChildByAttribute("id", PID::seqOctave)) xml->removeChildElement(node, true);
+            auto* octNode = xml->createNewChildElement("PARAM");
+            octNode->setAttribute("id", PID::seqOctave);
+            octNode->setAttribute("value", o.octave);
             for (const char* a : { "phraseMotifs", "phraseShownPart", "phraseArpPart" })
                 xml->removeAttribute(a);
             if (withMotif) xml->setAttribute("phraseMotif", juce::JSON::toString(motifVar, true));
@@ -1006,7 +1347,7 @@ void oldFiles()
             r.p.setStateInformation(old.getData(), static_cast<int>(old.getSize()));
             r.blocks(3);
             const std::string how = "  state " + part + (withMotif ? "" : " without motif") + ": ";
-            check(how + "the old state was built from 32 nodes", removed == 32);
+            check(how + "the old state was built from 40 nodes", removed == kAll);
             checkOldLoad(how, r, named, o, withMotif ? motif : PhraseModel::Motif {});
 
             juce::MemoryBlock again;
@@ -1170,6 +1511,186 @@ void arpTakesLogged()
     r.p.eventLogEnabled_.store(false);
 }
 
+// ── i ──────────────────────────────────────────────────────────────────────
+
+/** Two bars of all four parts, every one with a layer, at these octaves. */
+std::vector<Ev> octaveRun(const std::array<int, 4>& oct, int stepOct)
+{
+    Rig r;
+    r.set(PID::seqOctave, static_cast<float>(stepOct));
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto& id = PID::phrParts[i];
+        r.on(i, true);
+        r.set(id.layer, static_cast<float>(i == kStab ? PhrLayer::Octave : PhrLayer::Chord));
+        r.set(id.pulses, static_cast<float>(5 + i));
+        r.set(id.octave, static_cast<float>(oct[static_cast<size_t>(i)]));
+        r.p.phraseParts.part(i).dice(r.p.phraseConfigFromParams(i), 0x0c7a0000u + static_cast<std::uint32_t>(i));
+    }
+    r.start();
+    r.blocks(barBlocks(2));
+    return r.ev;
+}
+
+void octaves()
+{
+    std::printf("i. Each part's own octave\n");
+    const auto partOf = [](const std::vector<Ev>& ev, int part)
+    { return pick(ev, [part](const Ev& e) { return isOf(e.strand, part); }); };
+
+    const std::array<int, 4> level { 2, 2, 2, 2 };
+    const auto flat = octaveRun(level, 2);
+    for (int i = 0; i < 4; ++i)
+        for (const int oct : { 0, 1, 3, 4 })
+        {
+            auto at = level;
+            at[static_cast<size_t>(i)] = oct;
+            const auto run = octaveRun(at, 2);
+            bool moved = true, others = true;
+            for (int j = 0; j < 4; ++j)
+            {
+                auto want = partOf(flat, j);
+                if (j == i) for (auto& e : want) e.note += 12 * (oct - 2);
+                std::sort(want.begin(), want.end());
+                const bool same = ! want.empty() && partOf(run, j) == want;
+                (j == i ? moved : others) = (j == i ? moved : others) && same;
+            }
+            const std::string how = std::string("  ") + PhrPart::kEntries[i].label + " " + SeqOctave::kEntries[oct].label + ": ";
+            check(how + "line and layer move by it", moved);
+            check(how + "the other three stay", others);
+        }
+    check("  Step's octave moves no part", octaveRun(level, 4) == flat);
+
+    // Phrase -> Step -> From Step -> Undo. What Step plays is what the part
+    // played, whatever the two octaves are, and the pattern comes back as it
+    // does at 0/0, moved by the part's octave (the analysis itself may name a
+    // step differently; that is the same at every octave).
+    struct Trip { std::vector<int> phrase, step, back, undone; int stepOct = -1, backOct = -1, undoneOct = -1, redoneOct = -1; };
+    const auto trip = [](int part, int partOct, int stepOct, std::uint32_t seed, bool moveStepAfter, bool keepUnheard = false)
+    {
+        Rig r;
+        r.set(PID::seqOctave, static_cast<float>(stepOct));
+        for (int i = 0; i < 4; ++i) r.on(i, i == part);
+        r.p.setPhraseShownPart(part);
+        r.set(PID::phrParts[part].pulses, 8.0f);
+        r.set(PID::phrParts[part].octave, static_cast<float>(partOct));
+        r.p.phraseParts.part(part).dice(r.p.phraseConfigFromParams(part), seed);
+        r.blocks(3);
+        const auto notes = [&](int strand)
+        {
+            r.ev.clear();
+            r.start();
+            r.blocks(barBlocks(1) - 1);
+            r.stop();
+            r.blocks(3);
+            std::vector<int> v;
+            for (const auto& e : r.ev) if (e.on && e.strand == strand) v.push_back(e.note);
+            return v;
+        };
+        const auto engine = [&](int e) { r.set(PID::seqEngine, static_cast<float>(e)); r.blocks(2); };
+        const auto partOctave = [&] { return static_cast<int>(r.get(PID::phrParts[part].octave)); };
+        Trip t;
+        // Stopped, the view is the bar playback starts on: the one heard.
+        t.phrase = notes(mainStrand(part));
+        engine(SeqEngine::Step);
+        t.step = notes(-1);
+        t.stepOct = static_cast<int>(r.get(PID::seqOctave));
+        if (moveStepAfter) r.set(PID::seqOctave, static_cast<float>(t.stepOct == 4 ? 3 : t.stepOct + 1));
+        if (! r.p.phraseFromSteps()) return t;
+        t.backOct = partOctave();
+        engine(SeqEngine::Phrase);
+        if (keepUnheard) r.p.phraseKeep();   // not played since From Step: nothing to keep
+        else t.back = notes(mainStrand(part));
+        r.p.phraseUndo();
+        t.undoneOct = partOctave();
+        r.blocks(2);
+        t.undone = notes(mainStrand(part));
+        r.p.phraseUndo();
+        t.redoneOct = partOctave();
+        return t;
+    };
+    const auto movedBy = [](std::vector<int> v, int octs) { for (int& n : v) n += 12 * octs; return v; };
+    const auto line = [](const char* what, const std::vector<int>& v)
+    { std::printf("    %-7s", what); for (int n : v) std::printf(" %d", n); std::printf("\n"); };
+    for (const int part : { kBass, kRiff, kLead })
+        for (const std::uint32_t seed : { 2u, 0x57e90000u })
+        {
+            const auto level0 = trip(part, 2, 2, seed, false);
+            for (const auto& [partOct, stepOct] : std::vector<std::pair<int, int>> {
+                     { 3, 2 }, { 4, 2 }, { 1, 2 }, { 0, 2 }, { 1, 3 }, { 4, 0 }, { 2, 4 } })
+            {
+                const auto t = trip(part, partOct, stepOct, seed, false);
+                const std::string how = std::string("  ") + PhrPart::kEntries[part].label + " at " + SeqOctave::kEntries[partOct].label
+                                        + ", Step at " + SeqOctave::kEntries[stepOct].label + ", seed " + std::to_string(seed) + ": ";
+                const bool same = t.phrase.size() > 4 && t.step == t.phrase;
+                const bool back = t.back == movedBy(level0.back, partOct - 2) && t.phrase == movedBy(level0.phrase, partOct - 2);
+                if (! same || ! back) { line("phrase", t.phrase); line("step", t.step); line("back", t.back); line("at 0", level0.back); }
+                check(how + "Step sounds the same and has the part's octave", same && t.stepOct == partOct);
+                check(how + "From Step brings it back at its pitch", back && t.backOct == partOct);
+                check(how + "Undo brings the motif back as it was", t.undone == t.phrase && t.undoneOct == partOct);
+            }
+        }
+    {
+        const auto t = trip(kBass, 4, 2, 2u, true);   // Step's octave moved before From Step
+        check("  Step moved to +1: From Step takes it", t.backOct == 3);
+        check("  Step moved to +1: Undo brings motif and octave back", t.undone == t.phrase && t.undoneOct == 4);
+        check("  Step moved to +1: a second Undo redoes both", t.redoneOct == 3);
+        const auto k = trip(kBass, 4, 2, 2u, true, true);
+        check("  Step moved to +1: a Keep with nothing heard leaves Undo as it was", k.undone == k.phrase && k.undoneOct == 4);
+    }
+
+    // Files from when the parts shared Step's octave: Bass and Lead in use
+    // (Lead off), Riff and Stab never.
+    Rig src;
+    src.set(PID::seqOctave, 3.0f);
+    src.p.phraseDice();
+    src.blocks(2);
+    src.p.phrasePartClicked(kLead);
+    src.p.phrasePartClicked(kLead);   // off again
+    src.blocks(2);
+    auto json = juce::JSON::parse(src.p.exportJsonPreset());
+    auto* ph = json.getProperty("phraseSeq", {}).getDynamicObject();
+    ph->removeProperty("octave");
+    for (const char* key : { "bass", "lead" })
+        ph->getProperty("parts").getProperty(key, {}).getDynamicObject()->removeProperty("octave");
+    juce::MemoryBlock now;
+    src.p.getStateInformation(now);
+    auto xml = juce::AudioProcessor::getXmlFromBinary(now.getData(), static_cast<int>(now.getSize()));
+    int removed = 0;
+    for (const auto& id : PID::phrParts)
+        if (auto* node = xml->getChildByAttribute("id", id.octave)) { xml->removeChildElement(node, true); ++removed; }
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary(*xml, old);
+    check("  the old state was built from 4 octave nodes", removed == 4);
+    if (auto* node = xml->getChildByAttribute("id", PID::seqOctave)) node->removeAttribute("value");
+    juce::MemoryBlock noValue;
+    juce::AudioProcessor::copyXmlToBinary(*xml, noValue);
+    {
+        Rig r;
+        r.p.setStateInformation(noValue.getData(), static_cast<int>(noValue.getSize()));
+        r.blocks(3);
+        check("  a Step octave saved without a value is 0, for the parts too",
+              near(r.get(PID::seqOctave), 2.0f) && near(r.get(PID::phrParts[kBass].octave), 2.0f));
+    }
+    for (const bool viaState : { false, true })
+    {
+        const std::string how = viaState ? "  shared octave, state: " : "  shared octave, preset: ";
+        Rig r;
+        dirty(r);
+        for (const auto& id : PID::phrParts) r.set(id.octave, 0.0f);
+        if (viaState) r.p.setStateInformation(old.getData(), static_cast<int>(old.getSize()));
+        else check(how + "loads", r.p.importJsonPreset(juce::JSON::toString(json)));
+        r.blocks(3);
+        const auto oct = [&](int i) { return static_cast<int>(r.get(PID::phrParts[i].octave)); };
+        std::printf("    octaves %d %d %d %d\n", oct(0), oct(1), oct(2), oct(3));
+        check(how + "Bass and Lead take it", oct(kBass) == 3 && oct(kLead) == 3);
+        check(how + "Riff and Stab are still never used, at 0",
+              oct(kRiff) == 2 && oct(kStab) == 2 && ! r.p.isPhrasePartUsed(kRiff) && ! r.p.isPhrasePartUsed(kStab));
+        r.p.phrasePartClicked(kRiff);
+        check(how + "Riff, clicked, takes the shown part's", oct(kRiff) == oct(r.p.getPhraseShownPart()) && oct(kRiff) == 3);
+    }
+}
+
 /** An engine switch ends the old sequencer's notes, not the arpeggio's. */
 void switchKeepsArpNote()
 {
@@ -1213,6 +1734,272 @@ void switchKeepsArpNote()
         check(how + "after STOP no voice hangs", r.soundingAll() == 0);
     }
 }
+// ── j ──────────────────────────────────────────────────────────────────────
+
+/** All four parts over four bars, each with the Octave layer and a motif of a
+ *  fixed seed, at the given velocities. */
+std::vector<Ev> velocityRun(const std::array<float, 4>& vel, bool arp, std::vector<Ev>* logged = nullptr)
+{
+    Rig r;
+    for (int i = 0; i < 4; ++i)
+    {
+        r.on(i, true);
+        r.set(PID::phrParts[i].layer, PhrLayer::Octave);
+        r.set(PID::phrParts[i].velocity, vel[static_cast<size_t>(i)]);
+        r.p.phraseParts.part(i).dice(r.p.phraseConfigFromParams(i), 0x5eed1234u + static_cast<unsigned>(i));
+    }
+    if (arp) r.set(PID::arpMode, 1.0f);
+    r.blocks(2);
+    r.ev.clear();
+    if (logged) r.record();
+    r.start();
+    r.blocks(barBlocks(4));
+    if (logged) *logged = r.logged;
+    return r.ev;
+}
+
+void velocities()
+{
+    std::printf("j. Velocity\n");
+    const std::array<float, 4> full { 1.0f, 1.0f, 1.0f, 1.0f }, some { 0.5f, 1.0f, 0.25f, 0.0f };
+    // `b` is `a` with every note-on's velocity times its part's.
+    auto scaled = [&](const std::vector<Ev>& a, const std::vector<Ev>& b, int arpPart)
+    {
+        if (a.size() != b.size() || a.empty()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+        {
+            Ev want = a[i];
+            int part = want.strand == -1 ? arpPart : -1;
+            for (int p = 0; p < 4; ++p) if (isOf(want.strand, p)) part = p;
+            if (part < 0) return false;
+            if (want.on) want.vel *= some[static_cast<size_t>(part)];
+            if (! (want == b[i]))
+            {
+                std::printf("    event %zu: strand %d vel %.4f, expected %.4f\n", i, b[i].strand, b[i].vel, want.vel);
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto plain = velocityRun(full, false);
+    std::vector<Ev> logged;
+    const auto turned = velocityRun(some, false, &logged);
+    for (int i = 0; i < 4; ++i)
+        check("  part " + std::to_string(i) + " plays its line and its layer",
+              countOns(plain, [i](const Ev& e) { return e.strand == mainStrand(i); }) > 4
+              && countOns(plain, [i](const Ev& e) { return isLayerOf(e.strand, i); }) > 4);
+    check("  each part's notes, layer included, are struck by its own velocity", scaled(plain, turned, -1));
+    check("  the session log has the velocities heard",
+          ! logged.empty() && pick(logged, [](const Ev& e) { return e.on; }).size()
+                                  == pick(turned, [](const Ev& e) { return e.on; }).size()
+          && std::equal(logged.begin(), logged.end(), turned.begin(), turned.end(), [](const Ev& a, const Ev& b)
+                        { return a.on == b.on && a.note == b.note && a.strand == b.strand && (! a.on || a.vel == b.vel); }));
+    const auto arpPlain = velocityRun(full, true), arpTurned = velocityRun(some, true);
+    check("  the arpeggio of Bass has Bass's",
+          countOns(arpPlain, [](const Ev& e) { return e.strand == -1; }) > 4 && scaled(arpPlain, arpTurned, kBass));
+
+    // Gen: what the strand ids make of the note-ons, S1 untouched.
+    {
+        Rig r;
+        r.set(PID::gen2Velocity, 0.8f);
+        r.set(PID::gen3Velocity, 0.6f);
+        r.set(PID::gen4Velocity, 0.4f);
+        r.set(PID::gen5Velocity, 0.2f);
+        r.blocks(2);
+        auto& ev = r.p.internalNoteEvents_;
+        ev.clear();
+        for (int s : { 1, 0, 1, 2, 3, 4, -1, StrandId::ComputerKeyboard })
+        {
+            VoiceEvent e;
+            e.strandId = s;
+            e.velocity = 0.5f;
+            ev.push_back(e);
+        }
+        VoiceEvent off;
+        off.type = VoiceEvent::Type::NoteOff;
+        off.strandId = 1;
+        off.velocity = 0.5f;
+        ev.push_back(off);
+        r.p.scaleLineVelocities(1);
+        const float want[] = { 0.5f, 0.5f, 0.4f, 0.3f, 0.2f, 0.1f, 0.5f, 0.5f, 0.5f };
+        bool ok = ev.size() == std::size(want);
+        for (size_t i = 0; ok && i < ev.size(); ++i) ok = near(ev[i].velocity, want[i]);
+        check("  Gen: S2 to S5 by their Vel; S1, other lines, note-offs and earlier events untouched", ok);
+        ev.clear();
+    }
+    {
+        Rig r;
+        r.set(PID::seqEngine, SeqEngine::Gen);
+        for (const char* id : { PID::gen2Enable, PID::gen3Enable, PID::gen4Enable, PID::gen5Enable }) r.set(id, 1.0f);
+        for (const char* id : { PID::gen2Velocity, PID::gen4Velocity }) r.set(id, 0.0f);
+        r.start();
+        r.blocks(barBlocks(6));
+        bool ok = true;
+        for (int s = 0; s < 5; ++s)
+        {
+            const auto ons = pick(r.ev, [s](const Ev& e) { return e.on && e.strand == s; });
+            ok = ok && ! ons.empty();
+            for (const auto& e : ons) ok = ok && (s == 1 || s == 3 ? e.vel == 0.0f : e.vel > 0.0f);
+        }
+        check("  Gen playing: S2 and S4 at 0 %, the others struck as before", ok);
+        check("  and only the others sound", r.sounding(1) + r.sounding(3) == 0);
+    }
+
+    // At 0 a part is silent whatever the patch makes of velocity, and leaves the
+    // others alone, with one voice too.
+    for (const float amount : { 0.0f, 1.0f })
+        for (const float voices : { 0.0f, 4.0f })
+        {
+            auto run = [&](bool withStab, bool withRiff, bool sounds)
+            {
+                Rig r;
+                r.set(PID::velAmt, amount);
+                r.set(PID::voiceCount, voices);
+                r.on(kStab, withStab);
+                r.on(kRiff, withRiff);
+                for (int part : { kBass, kStab, kRiff })
+                {
+                    r.set(PID::phrParts[part].layer, PhrLayer::Octave);
+                    r.set(PID::phrParts[part].slide, 1.0f);
+                    r.set(PID::phrParts[part].pulses, 9.0f);
+                    if (part != kBass) r.set(PID::phrParts[part].velocity, sounds ? 1.0f : 0.004f);
+                    r.p.phraseParts.part(part).dice(r.p.phraseConfigFromParams(part), 77u + static_cast<unsigned>(part));
+                }
+                r.blocks(2);
+                r.start();
+                std::vector<std::pair<int, int>> heard;   // source and note of every voice held, block by block
+                for (int b = 0; b < barBlocks(4); ++b)
+                {
+                    r.blocks(1);
+                    for (int i = 0; i < VoiceManager::MAX_VOICES; ++i)
+                        if (r.p.voiceManager.voices[static_cast<size_t>(i)].isActive() && ! r.p.voiceManager.voices[static_cast<size_t>(i)].isReleasing())
+                            heard.push_back({ r.p.voiceManager.voiceSourceId[static_cast<size_t>(i)], r.p.voiceManager.voices[static_cast<size_t>(i)].getCurrentNote() });
+                    heard.push_back({ -2, b });
+                }
+                return heard;
+            };
+            const auto bassAlone = run(false, false, true);
+            const std::string how = "  Velocity Amount " + std::to_string(static_cast<int>(amount)) + (voices == 0.0f ? ", Mono: " : ": ");
+            check(how + "Stab and Riff at 0 are not heard, Bass plays as alone", run(true, true, false) == bassAlone);
+            check(how + "at 1 they are", run(true, true, true) != bassAlone);
+        }
+
+    // Turned down while its notes slide: the line ends, nothing hangs.
+    {
+        int slides = 0, hung = 0, late = 0;
+        for (int t = 0; t < 40; ++t)
+        {
+            Rig r;
+            r.on(kBass, false);
+            r.on(kLead, true);
+            r.set(PID::phrParts[kLead].slide, 1.0f);
+            r.set(PID::phrParts[kLead].pulses, 14.0f);
+            r.p.phraseParts.part(kLead).dice(r.p.phraseConfigFromParams(kLead), 1000u + static_cast<unsigned>(t));
+            r.blocks(2);
+            auto m = motifOf(r.p, kLead);   // every step slides, as From Step can store it
+            for (auto& sl : m.slots) sl.slide = true;
+            r.p.phraseParts.part(kLead).setStoredMotif(m);
+            r.blocks(2);
+            r.start();
+            r.blocks(barBlocks(1) + 3 * t);
+            r.ev.clear();
+            r.set(PID::phrParts[kLead].velocity, 0.0f);
+            r.blocks(barBlocks(1));
+            const auto ons = pick(r.ev, [](const Ev& e) { return e.on; });
+            slides += ! ons.empty() && ons[0].artic == static_cast<int>(VoiceEvent::Articulation::Glide);
+            late += r.sounding(mainStrand(kLead));
+            r.stop();
+            r.blocks(5);
+            hung += r.soundingAll();
+        }
+        check("  turned to 0 in mid-line: it falls silent and nothing hangs (" + std::to_string(slides) + " of 40 in a slide)",
+              slides > 5 && late == 0 && hung == 0);
+    }
+
+    // The same with a pedal down and back up from 0 in mid-slide: the pedal's
+    // tone stays, and the line's note is not cut when the pedal comes up.
+    for (const int cc : { 64, 66 })
+    {
+        int tones = 0, taken = 0, cut = 0;
+        auto pedal = [cc](Rig& r, bool down)
+        {
+            juce::MidiBuffer m;
+            m.addEvent(juce::MidiMessage::controllerEvent(1, cc, down ? 127 : 0), 0);
+            r.blocks(1, &m);
+        };
+        for (int t = 0; t < 20; ++t)
+        {
+            Rig r;
+            r.on(kBass, false);
+            r.on(kLead, true);
+            r.set(PID::phrParts[kLead].slide, 1.0f);
+            r.set(PID::phrParts[kLead].pulses, 16.0f);
+            r.p.phraseParts.part(kLead).dice(r.p.phraseConfigFromParams(kLead), 2000u + static_cast<unsigned>(t));
+            r.blocks(2);
+            auto m = motifOf(r.p, kLead);
+            for (auto& sl : m.slots) sl.slide = true;
+            r.p.phraseParts.part(kLead).setStoredMotif(m);
+            r.blocks(2);
+            r.start();
+            r.blocks(barBlocks(1) + 3 * t);
+            pedal(r, true);
+            r.set(PID::phrParts[kLead].velocity, 0.0f);
+            r.blocks(barBlocks(1) / 4);
+            const int held = r.sounding(mainStrand(kLead));
+            tones += held;
+            r.set(PID::phrParts[kLead].velocity, 1.0f);
+            r.blocks(barBlocks(1) / 4);
+            taken += r.sounding(mainStrand(kLead)) != held + 1;
+            pedal(r, false);
+            cut += r.sounding(mainStrand(kLead)) != 1;
+            r.stop();
+            r.blocks(5);
+            cut += r.soundingAll();
+        }
+        check(std::string("  back from 0 in a slide with ") + (cc == 64 ? "the sustain" : "the sostenuto")
+                  + " pedal down: its tone stays, the line's note is not cut",
+              tones == 20 && taken == 0 && cut == 0);
+    }
+
+    // Down to 0 and back the arpeggio keeps its place in the bar.
+    {
+        auto run = [](float low)
+        {
+            Rig r;
+            r.set(PID::arpMode, 1.0f);
+            r.start();
+            r.blocks(barBlocks(1) + 7);
+            r.set(PID::phrParts[kBass].velocity, low);
+            r.blocks(barBlocks(1) + 11);
+            r.set(PID::phrParts[kBass].velocity, 1.0f);
+            r.blocks(barBlocks(1));
+            r.ev.clear();
+            r.blocks(barBlocks(2));
+            return r.ev;
+        };
+        const auto a = run(0.3f), b = run(0.0f);
+        check("  back from 0 the arpeggio is where it would have been", a.size() > 8 && a == b);
+    }
+
+    // The arpeggio of a part at 0.
+    {
+        Rig r;
+        r.set(PID::arpMode, 1.0f);
+        r.start();
+        r.blocks(barBlocks(2));
+        const int before = countOns(r.ev, [](const Ev& e) { return e.strand == -1; });
+        r.set(PID::phrParts[kBass].velocity, 0.0f);
+        r.blocks(barBlocks(1));
+        r.ev.clear();
+        r.blocks(barBlocks(2));
+        const int at0 = countOns(r.ev, [](const Ev& e) { return e.strand == -1; }) + r.soundingAll();
+        r.set(PID::phrParts[kBass].velocity, 0.5f);
+        r.ev.clear();
+        r.blocks(barBlocks(2));
+        check("  the arpeggio of a part at 0 falls silent and comes back with it",
+              before > 4 && at0 == 0 && countOns(r.ev, [](const Ev& e) { return e.strand == -1; }) > 4);
+    }
+}
 } // namespace
 
 int main()
@@ -1222,6 +2009,7 @@ int main()
 
     bassUnchanged();
     offAndOnAgain();
+    evolveTurned();
     allFourStrands();
     allOff();
     clicks();
@@ -1232,6 +2020,8 @@ int main()
     arpeggiator();
     arpTakesLogged();
     switchKeepsArpNote();
+    octaves();
+    velocities();
 
     std::printf("failures=%d\n", failures);
     return failures == 0 ? 0 : 1;

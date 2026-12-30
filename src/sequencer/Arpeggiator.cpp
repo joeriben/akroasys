@@ -77,8 +77,9 @@ void T5ynthArpeggiator::allKeysUp()
     patternDirty = true;
 }
 
-void T5ynthArpeggiator::setSeqLead(int midiNote, float velocity)
+void T5ynthArpeggiator::setSeqLead(int midiNote, float velocity, bool silent)
 {
+    seqLeadSilent = silent;
     const int n = juce::jlimit(0, 127, midiNote);
     const float v = juce::jlimit(0.0f, 1.0f, velocity);
     if (n == seqLeadNote && juce::approximatelyEqual(v, seqLeadVelocity))
@@ -303,9 +304,12 @@ void T5ynthArpeggiator::processBlock(juce::AudioBuffer<float>& buffer,
         const int midiNote = juce::jlimit(0, 127, step.note);
         const float vel = juce::jlimit(0.0f, 1.0f, step.velocity);
 
-        out.push_back({ eventPos, VoiceEvent::Type::NoteOn, midiNote, vel,
-                        VoiceEvent::Articulation::Normal, -1, 0.0f });
-        lastPlayedNote = midiNote;
+        if (! (heldNotes.empty() && seqLeadSilent))
+        {
+            out.push_back({ eventPos, VoiceEvent::Type::NoteOn, midiNote, vel,
+                            VoiceEvent::Articulation::Normal, -1, 0.0f });
+            lastPlayedNote = midiNote;
+        }
         currentIndex++;
 
         // Schedule gate-off (skip for 100% gate — true legato, no retrigger)

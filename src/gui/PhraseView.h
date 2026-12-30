@@ -6,6 +6,13 @@
 
 class T5ynthProcessor;
 
+/** What a playing part's velocity `v` makes of its colour, on its button and its
+ *  notes: `full` at 1, black at 0. */
+inline juce::Colour phraseVelocityColour(juce::Colour full, float v)
+{
+    return juce::Colours::black.interpolatedWith(full, juce::jlimit(0.0f, 1.0f, v));
+}
+
 /**
  * The read-only phrase view (docs/PHRASE_SEQ_CONCEPT.md §4). At the left, in
  * words, the bar playing, the form's letter for it and its chord. Beside it
@@ -13,6 +20,7 @@ class T5ynthProcessor;
  * and the bar's steps, each note a block with its name in it. A rest is empty,
  * an accent brighter, the step playing lit; a slide's block runs on into the
  * note it glides to. Stab's blocks carry no name: its notes are the chord.
+ * The higher a part's velocity, the more opaque its blocks.
  *
  * It reads the phrase sequencer's GUI atomics and the phrase parameters and
  * never writes. poll() is driven by SequencerPanel's timer while the view
@@ -76,12 +84,13 @@ private:
         std::uint32_t generation = 0;
         bool read = false;
         std::array<Step, PhraseModel::kMaxBarSteps> steps {};
+        int transpose = 0;     // the part's Oct: the published notes are the ones before it
+        float velocity = 1.0f;
     };
     std::array<PartView, kNumParts> parts {};
     int numSteps = 0;
     int currentStep = -1;
     int stepsPerQuarter = 4;
-    int transpose = 0;     // Seq Octave: the view's notes are the ones before it
 
     std::array<juce::String, 3> info {};   // bar, form, chord
 

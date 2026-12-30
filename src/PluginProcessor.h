@@ -719,6 +719,7 @@ public:
      *  reads the parameters' atomics. */
     PhraseModel::Config phraseConfigFromParams(int part) const;
     bool isPhrasePartOn(int part) const;
+    float getPhrasePartVelocity(int part) const;   // 0..1, a factor on its notes' own
 
     /** The phrase part (PhrPart) whose own values the panel shows; Dice, Keep,
      *  Undo, From Step and Phrase -> Step act on it. Not a parameter: showing
@@ -739,10 +740,11 @@ public:
     /** Stores the motif heard now, so the evolved motif stays as it is. */
     void phraseKeep();
     /** Analyses the step grid into a motif and writes Len / Pulses / Rotation
-     *  back so it plays as analysed. Returns false (nothing changed) when no
+     *  and Step's octave back so it plays as analysed. Returns false (nothing changed) when no
      *  step is enabled in the bars the analysis reads (at most two). */
     bool phraseFromSteps();
-    /** One level: the motif before the last Dice / Keep / From Step. */
+    /** One level: the motif before the last Dice / Keep / From Step, and the
+     *  octave before a From Step. */
     bool phraseUndo();
     bool canPhraseUndo() const { return getPhraseSequencer().canUndo(); }
     T5ynthArpeggiator& getArpeggiator() { return arpeggiator; }
@@ -1619,8 +1621,12 @@ private:
     int phraseArpPart_ = -1;   // audio thread: the part the arp has now, -1 none
     T5ynthPhraseParts::Settings phraseSettingsFromParams() const;
     // A part that was never switched on takes over the shown one's line when it
-    // first is (phrasePartClicked). Saved: presets and states leave it out.
+    // first is (phrasePartClicked). Saved: presets and states leave it out, a
+    // preset with a velocity set on it marks it.
     std::array<std::atomic<bool>, PhrPart::kCount> phrasePartUsed_ {};
+    // Message thread: the octave Undo gives a part back with its motif, -1 when
+    // the last action was not From Step, the only one that moves the octave.
+    std::array<int, PhrPart::kCount> phraseUndoOctave_ { -1, -1, -1, -1 };
     /** On, switched on before, or set to anything of its own. */
     bool isPhrasePartUsed(int part) const;
     /** All parts to the empty motif and unused, Bass shown, the arp's part
@@ -2262,6 +2268,9 @@ private:
 
     /** The strand of the running sequencer's lead line, the one the arp takes. */
     int arpLeadStrand() const;
+    /** Scales the note-ons of internalNoteEvents_[from..) by the Vel of their
+     *  Gen strand (S1 has none) or Phrase part, its layer included. */
+    void scaleLineVelocities(size_t from);
     /** Applies the note-offs of internalNoteEvents_[from..) to the voices at
      *  once, forced, logs them and takes them out of the stream. */
     void endVoicesNow(size_t from, NoteEventLogEntry::Source source);

@@ -57,7 +57,17 @@ public:
     /** Runs from `atQ` quarters on the internal transport; under host sync
      *  from the host's position. */
     void start(double atQ = 0.0);
+    /** The transport stops: the next start() plays from the stored motif. */
     void stop();
+    /** The part is switched off while the transport runs on: the next start()
+     *  goes on with the line it has reached by then (follow). */
+    void pause();
+    /** The transport starts (`runs`, at `atQ` on the own count) or stops,
+     *  whether the part is on or off: drops the line an Evolve turn made the
+     *  starting point (`turned`), so that each playback starts from the stored
+     *  motif. A part that is off follows it from here. start() and stop() are
+     *  enough for a part that is on. */
+    void newPlayback(bool runs, double atQ = 0.0);
     bool isRunning() const { return running; }
 
     /** Note-offs for every sounding note at `sampleOffset`; clears all pending
@@ -99,6 +109,11 @@ public:
     /** The stored motif; its origin is kOriginAtNextEntry until it was heard.
      *  Callable from any thread (state save). */
     PhraseModel::Motif getStoredMotif() const;
+    /** What the part plays from, for another part to take over: the stored
+     *  motif, or once Evolve was turned in the playback running, the line
+     *  heard, as keep() would store it. `evolve`: Evolve as set now, which
+     *  the phrase playing may not have latched yet. */
+    PhraseModel::Motif getPlayedMotif(float evolve) const;
 
     /** New seed, new motif from it. Origin: the phrase now playing, or the
      *  phrase where playback next starts when the transport is stopped. */
@@ -108,9 +123,9 @@ public:
      *  from the phrase where playback resumes, entering it as heard only if
      *  that is the phrase it was heard in. A phrase before the stored
      *  motif's origin played the motif itself: Keep keeps that origin,
-     *  running or stopped. Does nothing while the stored motif has not been
-     *  heard yet: it is then itself what would be kept. */
-    void keep();
+     *  running or stopped. Does nothing and returns false while the stored
+     *  motif has not been heard yet: it is then itself what would be kept. */
+    bool keep();
     /** Stores the motif analysed from step-sequencer steps; origin as dice.
      *  Returns false and changes nothing when no step in the bars the
      *  analysis reads is enabled (motifFromSteps: at most two bars). */
@@ -141,7 +156,7 @@ public:
 
 private:
     // ── Motif hand-off ───────────────────────────────────────────────────
-    /** A motif (its lead-in included) plus two tag words behind a seqlock of
+    /** A motif (its lead-in included) plus five tag words behind a seqlock of
      *  relaxed atomic words.
      *  Writers must be serialised by the caller (toAudio: editMutex, so the
      *  message thread and a host's state-restore thread can both write;
@@ -152,13 +167,13 @@ private:
     {
     public:
         MotifChannel();
-        void write(const PhraseModel::Motif& m, std::uint32_t tagA, std::uint32_t tagB);
-        bool tryRead(PhraseModel::Motif& m, std::uint32_t& tagA, std::uint32_t& tagB,
-                     std::uint32_t& seqRead) const;
+        struct Tags { std::uint32_t a = 0, b = 0, c = 0, d = 0, e = 0; };
+        void write(const PhraseModel::Motif& m, const Tags& tags);
+        bool tryRead(PhraseModel::Motif& m, Tags& tags, std::uint32_t& seqRead) const;
         /** The sequence number; even when no write is in progress. */
         std::uint32_t sequence() const { return seq.load(std::memory_order_relaxed); }
     private:
-        static constexpr int kHeader = 17;   // see write()
+        static constexpr int kHeader = 20;   // see write()
         static constexpr int kWords = 2 * PhraseModel::kMaxMotifSteps + kHeader;
         std::atomic<std::uint32_t> seq { 0 };
         std::array<std::atomic<std::uint32_t>, kWords> words;
@@ -166,21 +181,28 @@ private:
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
     static_assert(std::atomic<int>::is_always_lock_free);
 
-    /** Message → audio: the stored motif. Tags unused. */
+    /** Message → audio: the stored motif. Tag A = 1 when Keep stored it. */
     MotifChannel toAudio;
     std::uint32_t toAudioSeen = 0;       // audio thread: toAudio sequence of liveMotif
-    void publish(const PhraseModel::Motif& m);
+    void publish(const PhraseModel::Motif& m, bool kept = false);
     /** Audio thread: adopts a newly stored motif as liveMotif. */
     void takeStoredMotif();
 
-    /** Audio → message: the motif heard in the current phrase (evoCur), with
-     *  the motif its first bar enters from (evoPrev) as the lead-in. Tag A =
-     *  the toAudio sequence it was derived from, tag B = its phrase. */
+    /** Audio → message: the motif heard in the current phrase (evoCur), as
+     *  Keep stores it: with the motif its first bar enters from (evoPrev) as
+     *  the lead-in, or before the origin, where the starting point itself
+     *  plays, with that one's own. Its origin is the starting point's. Tag A =
+     *  the toAudio sequence it was derived from, tag B = its phrase, tag C =
+     *  the stored motif's origin, tag D = 1 when it evolves from the line
+     *  Evolve was turned on (turnedFrom), tag E = Evolve as its phrase
+     *  latched it (the float's bits). */
     MotifChannel heard;
     void publishHeard();
+    struct Heard { PhraseModel::Motif motif; int phrase = 0; int storedOrigin = PhraseModel::kOriginAtNextEntry;
+                   bool turned = false; float evolve = 0.0f; };
     /** The heard motif, if it was derived from the stored motif of toAudio
      *  sequence `storedSeq`. */
-    bool readHeard(PhraseModel::Motif& m, int& phrase, std::uint32_t storedSeq) const;
+    bool readHeard(Heard& h, std::uint32_t storedSeq) const;
 
     /** The phrase the motif heard now belongs to (audio thread writes);
      *  kOriginAtNextEntry while stopped. */
@@ -207,14 +229,39 @@ private:
     double barLenQ = 4.0;
 
     PhraseModel::Motif liveMotif;        // stored motif as the audio thread knows it
-    PhraseModel::Motif fitted;
+    // The line played when Evolve last took a new value in this playback: from
+    // there on the motif evolves from it instead of from liveMotif, as if Keep
+    // had stored it, while the stored motif stays (§3.8).
+    PhraseModel::Motif turnedFrom;
+    bool turned = false;
+    double turnedPhraseQ = 0.0;          // the phrase length in quarters that numbered its origin
+    /** turnedFrom's origin as the phrases are numbered now. */
+    int turnedOrigin() const;
+    // Where the line has got to. It goes on through the bars of a playback
+    // whether the part sounds or is off (pause), so that a part switched on
+    // again plays the line it would have reached.
+    bool rolling = false;                // the transport runs, with the part on or off
+    bool following = false;              // it has entered a bar with a motif that has its origin
+    bool tracked = false;                // it goes on from lineQ; false: a start or a locate
+    double lineQ = 0.0;                  // the start of the bar entered last
+    float lineEvolve = 0.0f;             // Evolve as that bar's phrase latched it
+    /** Playback enters bar `newBar`: latches Evolve at a phrase entry, and
+     *  makes the line that played the starting point when the value is new. */
+    void follow(int newBar);
+    bool motifTaken = false;             // the last block took a stored motif while following
+    /** The part is off: follows the bars this block enters. */
+    void followWhileOff(int numSamples, double bpm, bool hostSync, double hostPpq);
+    /** A block starts at `q0`: whether it goes on from the one before. */
+    void checkLocate(double q0, bool hostSync);
+    /** The motif of `phrase` and the one it enters from, from fitted. */
+    void lineOf(int phrase, float evolve, PhraseModel::Motif& line, PhraseModel::Motif& before) const;
+    PhraseModel::Motif fitted;           // the starting point, fitted to cfg
     PhraseModel::Motif fittedLeadIn;     // fitted's lead-in, fitted (when it has one)
     bool motifDirty = false;             // the heard motif may differ: refit, rebuild evolution
     bool renderDirty = false;            // the bar renders differently: re-render it
-    float latchedEvolve = 0.0f;          // Evolve as of the current phrase entry
-    float prevEvolve = 0.0f;             // Evolve the phrase before entryPhrase latched (the one evoPrev played)
-    int entryPhrase = 0;                 // phrase last entered (or located into)
-    int entryBars = 0;                   // phrase length that numbered it
+    /** fitted and fittedLeadIn, from turnedFrom or else from `m`. */
+    void refit(const PhraseModel::Motif& m);
+    float latchedEvolve = 0.0f;          // Evolve the phrase rendered has latched
     float evoNextEvolve = 0.0f;          // Evolve evoNext was derived with
 
     // Heard motifs of the phrases around the current bar; evoPrev is the
@@ -226,7 +273,8 @@ private:
     bool evoValid = false;
     void rebuildEvolution(int phrase);
     void advanceEvolution(int phrase);
-    /** evoNext for the phrase after `phrase`, from cfg.evolve. */
+    /** evoNext for the phrase after `phrase`: evoCur, evolved on by cfg.evolve
+     *  unless both lie before the origin. */
     void deriveNext(int phrase);
     /** The kept lead-in leads into `phrase`: it is the origin, and the phrase
      *  the lead-in preceded when it was heard. */
@@ -269,7 +317,7 @@ private:
     static constexpr int kMaxPending = 128;
     std::array<PendingOff, kMaxPending> pending {};
     int pendingCount = 0;
-    static constexpr int kStrandSlots = 10;   // strands −1..8
+    static constexpr int kStrandSlots = 6 + PhraseModel::kMaxVoices;   // strands −1..4, a layer's voices from 5
     std::array<int, kStrandSlots> heldNote {};
     static int slotOf(int strand) { return strand + 1; }
 

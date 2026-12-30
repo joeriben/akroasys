@@ -298,6 +298,7 @@ static const Case kCases[] = {
     { "generativeSeq/strand2", "octave",      PID::gen2Octave },
     { "generativeSeq/strand2", "divMult",     PID::gen2DivMult },
     { "generativeSeq/strand2", "dominance",   PID::gen2Dominance },
+    { "generativeSeq/strand2", "velocity",    PID::gen2Velocity },
     { "generativeSeq/strand2", "steps",       PID::gen2Steps },
     { "generativeSeq/strand2", "pulses",      PID::gen2Pulses },
     { "generativeSeq/strand2", "rotation",    PID::gen2Rotation },
@@ -316,8 +317,17 @@ static const Case kCases[] = {
     { "phraseSeq", "chord2",    PID::phrChord2 },
     { "phraseSeq", "chord3",    PID::phrChord3 },
     { "phraseSeq", "chord4",    PID::phrChord4 },
+    { "phraseSeq", "chordB1",   PID::phrChordB1 },
+    { "phraseSeq", "chordB2",   PID::phrChordB2 },
+    { "phraseSeq", "chordB3",   PID::phrChordB3 },
+    { "phraseSeq", "chordB4",   PID::phrChordB4 },
     { "phraseSeq", "chordRate", PID::phrChordRate },
+    { "phraseSeq", "ext3",      PID::phrExt3 },
+    { "phraseSeq", "ext5",      PID::phrExt5 },
+    { "phraseSeq", "ext6",      PID::phrExt6 },
     { "phraseSeq", "ext7",      PID::phrExt7 },
+    { "phraseSeq", "ext9",      PID::phrExt9 },
+    { "phraseSeq", "ext11",     PID::phrExt11 },
     { "phraseSeq", "bars",      PID::phrBars },
     { "phraseSeq", "form",      PID::phrForm },
     { "phraseSeq/parts/bass", "on",        PID::phrParts[0].on },
@@ -328,6 +338,8 @@ static const Case kCases[] = {
     { "phraseSeq/parts/bass", "rotation",  PID::phrParts[0].rotation },
     { "phraseSeq/parts/bass", "variation", PID::phrParts[0].variation },
     { "phraseSeq/parts/bass", "evolve",    PID::phrParts[0].evolve },
+    { "phraseSeq/parts/bass", "octave",    PID::phrParts[0].octave },
+    { "phraseSeq/parts/bass", "velocity",  PID::phrParts[0].velocity },
     { "phraseSeq/parts/riff", "on",        PID::phrParts[1].on },
     { "phraseSeq/parts/riff", "layer",     PID::phrParts[1].layer },
     { "phraseSeq/parts/riff", "slide",     PID::phrParts[1].slide },
@@ -336,6 +348,8 @@ static const Case kCases[] = {
     { "phraseSeq/parts/riff", "rotation",  PID::phrParts[1].rotation },
     { "phraseSeq/parts/riff", "variation", PID::phrParts[1].variation },
     { "phraseSeq/parts/riff", "evolve",    PID::phrParts[1].evolve },
+    { "phraseSeq/parts/riff", "octave",    PID::phrParts[1].octave },
+    { "phraseSeq/parts/riff", "velocity",  PID::phrParts[1].velocity },
     { "phraseSeq/parts/lead", "on",        PID::phrParts[2].on },
     { "phraseSeq/parts/lead", "layer",     PID::phrParts[2].layer },
     { "phraseSeq/parts/lead", "slide",     PID::phrParts[2].slide },
@@ -344,6 +358,8 @@ static const Case kCases[] = {
     { "phraseSeq/parts/lead", "rotation",  PID::phrParts[2].rotation },
     { "phraseSeq/parts/lead", "variation", PID::phrParts[2].variation },
     { "phraseSeq/parts/lead", "evolve",    PID::phrParts[2].evolve },
+    { "phraseSeq/parts/lead", "octave",    PID::phrParts[2].octave },
+    { "phraseSeq/parts/lead", "velocity",  PID::phrParts[2].velocity },
     { "phraseSeq/parts/stab", "on",        PID::phrParts[3].on },
     { "phraseSeq/parts/stab", "layer",     PID::phrParts[3].layer },
     { "phraseSeq/parts/stab", "slide",     PID::phrParts[3].slide },
@@ -352,6 +368,8 @@ static const Case kCases[] = {
     { "phraseSeq/parts/stab", "rotation",  PID::phrParts[3].rotation },
     { "phraseSeq/parts/stab", "variation", PID::phrParts[3].variation },
     { "phraseSeq/parts/stab", "evolve",    PID::phrParts[3].evolve },
+    { "phraseSeq/parts/stab", "octave",    PID::phrParts[3].octave },
+    { "phraseSeq/parts/stab", "velocity",  PID::phrParts[3].velocity },
     { "phraseSeq@one", "layer",     PID::phrParts[0].layer },
     { "phraseSeq@one", "slide",     PID::phrParts[0].slide },
     { "phraseSeq@one", "len",       PID::phrParts[0].len },
@@ -359,14 +377,17 @@ static const Case kCases[] = {
     { "phraseSeq@one", "rotation",  PID::phrParts[0].rotation },
     { "phraseSeq@one", "variation", PID::phrParts[0].variation },
     { "phraseSeq@one", "evolve",    PID::phrParts[0].evolve },
+    { "phraseSeq@one", "octave",    PID::phrParts[0].octave },
 };
 
-// Every phrase parameter: the shared ones and each part's eight.
+// Every phrase parameter: the shared ones and each part's own.
 static const std::vector<const char*> kPhraseParams = []
 {
     std::vector<const char*> v {
         PID::phrHarm, PID::phrChord1, PID::phrChord2, PID::phrChord3, PID::phrChord4,
-        PID::phrChordRate, PID::phrExt7, PID::phrBars, PID::phrForm };
+        PID::phrChordB1, PID::phrChordB2, PID::phrChordB3, PID::phrChordB4,
+        PID::phrChordRate, PID::phrExt3, PID::phrExt5, PID::phrExt6, PID::phrExt7, PID::phrExt9, PID::phrExt11,
+        PID::phrBars, PID::phrForm };
     for (const auto& ids : PID::phrParts)
         for (const char* id : ids.all())
             v.push_back (id);
@@ -416,7 +437,7 @@ static PhraseModel::Motif probeMotif()
     {
         auto& sl = m.slots[(size_t) i];
         sl.fn = fns[i % 8];
-        sl.member = (std::uint8_t) (i % 4);
+        sl.member = (std::uint8_t) (i % PhraseModel::kMaxVoices);
         sl.octave = (std::int8_t) (i % 3 - 1);
         sl.accent = i % 3 == 0;
         sl.slide  = i % 5 == 1;
@@ -569,7 +590,15 @@ int main()
         proc.importJsonPreset (juce::JSON::toString (parsed, true));
 
         const float got = normOf (proc, c.pid);
-        const float want = defaultNormOf (proc, c.pid);
+        // A phrase part without an octave is from when the parts shared Step's:
+        // it takes the one the file has (the two have the same steps).
+        const bool sharedOctave = juce::String (c.path).startsWith ("phraseSeq") && juce::String (c.key) == "octave";
+        const float want = sharedOctave ? normOf (proc, PID::seqOctave) : defaultNormOf (proc, c.pid);
+        if (sharedOctave && std::abs (want - defaultNormOf (proc, c.pid)) < 1.0e-5f)
+        {
+            std::printf ("  FAIL: %s/%s — Step's octave is at its default, the case tells nothing\n", c.path, c.key);
+            ++failures;
+        }
         ++stripChecked;
         if (std::abs (got - parked) < 1.0e-5f && std::abs (want - parked) > 1.0e-5f)
         {
@@ -700,6 +729,62 @@ int main()
             }
         }
 
+        // Phrase's Ext, a bool a tone: every set of them comes back. A file of
+        // v3.2.0-beta.0 has the 7's alone, over a triad; one with Ext as one
+        // choice (`ext`) has what that entry had on.
+        const auto tonesOf = [&proc]
+        {
+            int t = 0;
+            for (int i = 0; i < PhrExt::kCount; ++i)
+                t |= plainOf (proc, PhrExt::kTones[i].id) > 0.5f ? 1 << i : 0;
+            return t;
+        };
+        const auto setTones = [&proc] (int t)
+        {
+            for (int i = 0; i < PhrExt::kCount; ++i)
+                setPlain (proc, PhrExt::kTones[i].id, (t >> i) & 1 ? 1.0f : 0.0f);
+        };
+        for (int t = 0; t < 1 << PhrExt::kCount; ++t)
+        {
+            setTones (t);
+            const auto saved = proc.exportJsonPreset();
+            setTones (~t);
+            proc.importJsonPreset (saved);
+            if (tonesOf() != t)
+            {
+                std::printf ("  FAIL: ext, set %d saved, %d loaded\n", t, tonesOf());
+                ++failures;
+            }
+        }
+        const struct { const char* what; const char* ext; int ext7; int want; } exts[] = {   // want: 3 5 6 7 9 11 from the lowest bit
+            { "ext7 true alone",         nullptr, 1,  0b001011 },
+            { "ext7 false alone",        nullptr, 0,  0b000011 },
+            { "neither",                 nullptr, -1, 0b000011 },
+            { "ext 3 beside ext7 false", "3",     0,  0b000011 },
+            { "ext 5 beside ext7 false", "5",     0,  0b000010 },
+            { "ext 6 beside ext7 false", "6",     0,  0b000111 },
+            { "ext 7 beside ext7 true",  "7",     1,  0b001011 },
+            { "ext 9 beside ext7 true",  "9",     1,  0b011011 },
+            { "ext 11 beside ext7 true", "11",    1,  0b111011 },
+        };
+        for (const auto& e : exts)
+        {
+            auto parsed = juce::JSON::parse (fullJson);
+            auto* ph = resolvePath (parsed, "phraseSeq");
+            if (ph == nullptr) { std::printf ("  FAIL: ext — phraseSeq missing from the export\n"); ++failures; break; }
+            for (const auto& tone : PhrExt::kTones) ph->removeProperty (tone.key);
+            if (e.ext != nullptr) ph->setProperty ("ext", e.ext);
+            if (e.ext7 >= 0) ph->setProperty ("ext7", e.ext7 == 1);
+            setTones (~e.want);
+            proc.importJsonPreset (juce::JSON::toString (parsed, true));
+            if (tonesOf() != e.want)
+            {
+                std::printf ("  FAIL: ext, %s: loaded %d, want %d\n", e.what, tonesOf(), e.want);
+                ++failures;
+            }
+        }
+        setTones (0b000011);
+
         // The export writes the bool as engine == Gen, so a reader that knows
         // only the bool still tells Gen from the rest.
         for (int eng = 0; eng < SeqEngine::kCount; ++eng)
@@ -722,6 +807,25 @@ int main()
 
     // ── 5. the phraseSeq block and the stored motifs ──
     {
+        // The list is the processor's: a phrase parameter added there and not
+        // here (nor, as the round trips above would not see it, in the export)
+        // is missing from the presets.
+        {
+            std::set<juce::String> listed (kPhraseParams.begin(), kPhraseParams.end()), have, saved;
+            for (auto* par : proc.getParameters())
+                if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*> (par))
+                    if (withId->paramID.startsWith ("phr_")) have.insert (withId->paramID);
+            for (const auto& c : kCases)
+                if (juce::String (c.path).startsWith ("phraseSeq") && ! juce::String (c.path).contains ("@")) saved.insert (c.pid);
+            if (have.size() < 40 || listed != have || saved != have)
+            {
+                std::printf ("  FAIL: %d phrase parameters, %d listed, %d of them saved in a preset\n",
+                             (int) have.size(), (int) listed.size(), (int) saved.size());
+                ++failures;
+            }
+            std::printf ("  %d phrase parameters, each with its key in the preset\n", (int) have.size());
+        }
+
         const auto phraseDecoys = [&proc]
         {
             for (const char* id : kPhraseParams)

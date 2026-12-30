@@ -4,7 +4,7 @@
 
 namespace
 {
-constexpr int kInfoW = 106;   // "Bar 16 of 16", "Chord Am(maj7)"
+constexpr int kInfoW = 106, kInfoMaxW = 150;   // "Bar 16 of 16", "Chord Am(maj7)"
 constexpr int kNameW = 38;
 constexpr int kNoteGap = 4;   // between two notes; a slide closes it
 
@@ -27,13 +27,25 @@ void PhraseView::poll()
     pollRows();
     pollInfo();
 
-    const auto shared = processor.phraseConfigFromParams(0);   // read for what all parts share
-    const int spq = juce::jmax(1, shared.stepsPerBar / 4);
-    if (spq != stepsPerQuarter || shared.transpose != transpose)
+    for (int r = 0; r < numRows; ++r)
     {
-        stepsPerQuarter = spq;
-        transpose = shared.transpose;
-        repaint(gridArea);
+        const int part = rows[static_cast<size_t>(r)].part;
+        const auto cfg = processor.phraseConfigFromParams(part);
+        // All parts have the same steps per bar.
+        const int spq = juce::jmax(1, cfg.stepsPerBar / 4);
+        if (spq != stepsPerQuarter)
+        {
+            stepsPerQuarter = spq;
+            repaint(gridArea);
+        }
+        auto& view = parts[static_cast<size_t>(part)];
+        const float velocity = processor.getPhrasePartVelocity(part);
+        if (cfg.transpose != view.transpose || ! juce::approximatelyEqual(velocity, view.velocity))
+        {
+            view.transpose = cfg.transpose;
+            view.velocity = velocity;
+            repaint(rowBounds(r));
+        }
     }
 
     int cur = -1;
@@ -217,7 +229,7 @@ void PhraseView::repaintSteps(int part, int lo, int hi)
 void PhraseView::resized()
 {
     auto b = getLocalBounds();
-    infoArea = b.removeFromLeft(kInfoW);
+    infoArea = b.removeFromLeft(juce::jlimit(kInfoW, kInfoMaxW, b.getWidth() / 8));
     nameArea = b.removeFromLeft(kNameW);
     gridArea = b;
     updateFonts();
@@ -245,14 +257,19 @@ void PhraseView::paint(juce::Graphics& g)
             const int y0 = infoArea.getY() + infoArea.getHeight() * i / 3;
             const int y1 = infoArea.getY() + infoArea.getHeight() * (i + 1) / 3;
             g.setColour(i == 0 ? kTextPrimary : kTextSecondary);
-            g.drawText(info[static_cast<size_t>(i)],
-                       juce::Rectangle<int>(infoArea.getX() + 2, y0, infoArea.getWidth() - 6, y1 - y0),
-                       juce::Justification::centredLeft, true);
+            const juce::Rectangle<int> line(infoArea.getX() + 2, y0, infoArea.getWidth() - 6, y1 - y0);
+            // A long chord name (Bø7(♭9)add11) goes without the word, and is
+            // squeezed rather than cut.
+            auto text = info[static_cast<size_t>(i)];
+            if (i == 2 && measureTextWidth(text, infoFont.getHeight()) > line.getWidth())
+                text = text.fromFirstOccurrenceOf(" ", false, false);
+            g.drawFittedText(text, line, juce::Justification::centredLeft, 1, 0.55f);
         }
     }
 
-    const auto accentCol = kSeqFill.interpolatedWith(kSeqCol, 0.45f);
-    const auto playingInk = switchBoxSelectedTextColour(kSeqCol);
+    // An accent lighter than a plain note, the sounding one lightest.
+    const auto accentCol  = kSeqCol.withMultipliedBrightness(1.25f);
+    const auto playingCol = kSeqCol.withBrightness(1.0f).withMultipliedSaturation(0.6f);
 
     for (int r = 0; r < numRows; ++r)
     {
@@ -265,7 +282,8 @@ void PhraseView::paint(juce::Graphics& g)
         g.drawText(PhrPart::kEntries[row.part].label, bounds.withWidth(nameArea.getWidth()),
                    juce::Justification::centredLeft, false);
 
-        const auto& steps = parts[static_cast<size_t>(row.part)].steps;
+        const auto& view = parts[static_cast<size_t>(row.part)];
+        const auto& steps = view.steps;
         // The empty bar first: a slide's note covers the columns it holds over.
         for (int k = 0; k < numSteps; ++k)
         {
@@ -292,11 +310,12 @@ void PhraseView::paint(juce::Graphics& g)
             if (s.slideTo < 0) block.removeFromRight(kNoteGap);
             if (! g.clipRegionIntersects(block)) continue;
             const bool playing = currentStep >= k && currentStep <= last;
-            g.setColour(playing ? kSeqCol : s.accent ? accentCol : kSeqFill);
+            const auto fill = phraseVelocityColour(playing ? playingCol : s.accent ? accentCol : kSeqCol, view.velocity);
+            g.setColour(fill);
             g.fillRect(block);
             if (row.part == PhrPart::Stab) continue;
-            g.setColour(playing ? playingInk : kTextPrimary);
-            g.drawFittedText(fromUtf8(PhraseModel::noteNameText(juce::jlimit(0, 127, s.note + transpose))),
+            g.setColour(switchBoxSelectedTextColour(fill));
+            g.drawFittedText(fromUtf8(PhraseModel::noteNameText(juce::jlimit(0, 127, s.note + view.transpose))),
                              stepColumn(r, k).withTrimmedRight(kNoteGap),
                              juce::Justification::centred, 1, 0.8f);
         }

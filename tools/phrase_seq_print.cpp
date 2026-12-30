@@ -13,8 +13,9 @@
 //   E. In a diatonic key every out-of-scale note is a chromatic approach: the
 //      next note on its strand lies a semitone above.
 //   F. Evolve 0 repeats every phrase exactly; Evolve > 0 changes the motif
-//      across phrases.
 //   G. Glide: every Glide note-on continues a held note on its own strand.
+//      across phrases, each one from the line of the phrase before, also
+//      after Evolve was turned.
 //   H. Keep stores the motif heard (latched Evolve, current phrase), so
 //      playback goes on unchanged; a motif diced while stopped is heard as
 //      itself where playback starts.
@@ -55,6 +56,16 @@ bool quiet = false;
 // sample (offsets truncate). One sample of tolerance keeps it in its bar.
 constexpr double kOneSampleQ = kBpm / (60.0 * kSr);
 
+/** Chords for the B parts in every other of the random patches, none in the
+ *  rest; from a count, so that the draws beside it stay what they are. */
+std::array<int, 4> someB()
+{
+    static int call = 0;
+    const int k = call++;
+    if (k % 2 == 0) return {};
+    return { 1 + k / 2 % 7, k / 14 % 8, k / 3 % 8, k / 5 % 8 };
+}
+
 int barOf(double q, double barLenQ)
 {
     return static_cast<int>(std::floor((q + 1.5 * kOneSampleQ) / barLenQ));
@@ -80,6 +91,9 @@ char fnChar(const StepView& v)
         case Tone::Third:   return '3';
         case Tone::Fifth:   return '5';
         case Tone::Seventh: return '7';
+        case Tone::Sixth:   return '6';
+        case Tone::Ninth:   return '9';
+        case Tone::Eleventh: return 'E';
         case Tone::Second:  return '2';
         case Tone::Chord:   return '#';
         default: break;
@@ -100,19 +114,28 @@ char fnChar(const StepView& v)
     }
 }
 
+constexpr Ext kExt6 = Ext::Triad | Ext::T6, kExt7 = Ext::Triad | Ext::T7, kExt9 = kExt7 | Ext::T9, kExt11 = kExt9 | Ext::T11;
+
+/** Ext for case `t` from one coin toss: sets of tones in turn, without the 7
+ *  for 0 and with it for 1. */
+Ext extFor(int coin, int t)
+{
+    static constexpr Ext kLow[]  = { Ext::Triad, Ext::T5, kExt6, Ext::Triad | Ext::T9, Ext::None, Ext::T3 | Ext::T6 | Ext::T11 },
+                         kHigh[] = { kExt7, kExt9, kExt11, Ext::All, Ext::T7, Ext::T3 | Ext::T6 | Ext::T7 | Ext::T9 };
+    return (coin != 0 ? kHigh : kLow)[t % 6];
+}
+
 /** The bar's chord as chordForGui carries it. */
 Chord chordFromGui(std::uint32_t cw)
 {
     Chord c;
     c.rootPc = static_cast<int>(cw & 15u);
-    c.iv[1] = static_cast<int>((cw >> 4) & 31u) - 1;
-    c.iv[2] = static_cast<int>((cw >> 9) & 31u) - 1;
-    c.iv[3] = static_cast<int>((cw >> 14) & 31u) - 1;
+    for (int m = 1; m < kMaxVoices; ++m) c.iv[static_cast<size_t>(m)] = static_cast<int>((cw >> (4 * m)) & 15u) - 1;
     return c;
 }
 
-/** Whether a view step's tone is the note it plays (section 38): R 3 5 7
- *  sound the chord's member at the step's octave, 2 the scale step above the
+/** Whether a view step's tone is the note it plays (section 38): R 3 5 7 9
+ *  11 6 sound the chord's member at the step's octave, 2 the scale step above the
  *  root at it. Empty when it is; a step naming no tone, or the whole chord,
  *  has no note to check. */
 std::string toneMismatch(const StepView& v, const Chord& ch, int tonic, std::uint16_t mask)
@@ -134,8 +157,10 @@ std::string toneMismatch(const StepView& v, const Chord& ch, int tonic, std::uin
 
 /** A chord symbol read back by a reader written here (sections 38, 39):
  *  root, third (2 or 4 for sus2 / sus4), fifth and seventh (9 for a 6 or
- *  °7) as intervals, −1 for absent, and the add… intervals. */
-struct ChordRead { int root = -1, t = 4, f = 7, sv = -1; std::vector<int> adds; bool ok = true; };
+ *  °7, 8 for a ♭6) as intervals, −1 for absent, the 9, 11 and 13 the name
+ *  counts or alters (9, 11, 13, (♭9♯11♭13)), and the add… intervals
+ *  (`th13`: one of them written 13). */
+struct ChordRead { int root = -1, t = 4, f = 7, sv = -1, n = -1, e = -1, th = -1; std::vector<int> adds; bool th13 = false, ok = true; };
 
 ChordRead readChordName(const std::string& name)
 {
@@ -153,14 +178,23 @@ ChordRead readChordName(const std::string& name)
     r.root = static_cast<int>(at - kLetters);
     i = 1;
     if (eat("#")) ++r.root;
-    if (eat(hd)) { r.t = 3; r.f = 6; r.ok = eat("7"); r.sv = 10; }
+    // A 7, or the 9, 11 or 13 that counts it, the 9 under the 11 and the 13 included.
+    auto stack = [&] {
+        if (eat("7")) return true;
+        if (eat("9")) { r.n = 2; return true; }
+        if (eat("11")) { r.n = 2; r.e = 5; return true; }
+        if (eat("13")) { r.n = 2; r.th = 9; return true; }
+        return false;
+    };
+    if (eat(hd)) { r.t = 3; r.f = 6; r.ok = stack(); r.sv = 10; }
     else if (eat(dg)) { r.t = 3; r.f = 6; if (eat("7")) r.sv = 9; }
     else if (eat("+")) { r.t = 4; r.f = 8; }
     else if (name.compare(i, 3, "maj") != 0 && eat("m")) r.t = 3;
     if (r.sv < 0)
     {
-        if (eat("7")) r.sv = 10;
-        else if (eat("maj7") || eat("(maj7)")) r.sv = 11;
+        if (stack()) r.sv = 10;
+        else if (eat("maj")) { r.sv = 11; r.ok = stack(); }
+        else if (eat("(maj")) { r.sv = 11; r.ok = stack() && eat(")"); }
         else if (!(r.t == 3 && r.f == 6) && eat("6")) r.sv = 9;   // a sixth over ° is °7
     }
     if (r.sv < 0 && i + 1 == name.size() && eat("5")) { r.t = -1; return r; }
@@ -168,18 +202,36 @@ ChordRead readChordName(const std::string& name)
     else if (eat("sus4")) r.t = 5;
     if (eat("(" + fl + "5)")) r.f = 6;
     else if (eat("(" + sh + "5)")) r.f = 8;
+    if (eat("(" + fl + "6)")) r.sv = 8;
+    if (eat("("))
+    {
+        if (eat(fl + "9")) r.n = 1;
+        else if (eat(sh + "9")) r.n = 3;
+        if (eat(fl + "11")) r.e = 4;
+        else if (eat(sh + "11")) r.e = 6;
+        if (eat(fl + "13")) r.th = 8;
+        r.ok = r.ok && eat(")");
+    }
     const std::vector<std::pair<std::string, int>> ext = {
-        { fl + "13", 8 }, { sh + "11", 6 }, { fl + "9", 1 }, { sh + "9", 3 }, { "maj7", 11 },
-        { "11", 5 }, { "9", 2 }, { "3", 4 }, { "5", 7 }, { "6", 9 }, { "7", 10 } };
-    while (eat("add"))
+        { fl + "13", 8 }, { sh + "11", 6 }, { fl + "11", 4 }, { fl + "9", 1 }, { sh + "9", 3 }, { "maj7", 11 },
+        { "11", 5 }, { "13", 9 }, { "9", 2 }, { "3", 4 }, { "5", 7 }, { "6", 9 }, { "7", 10 } };
+    for (bool more = eat("add"); more; more = eat(","))
     {
         bool found = false;
         for (const auto& [tok, iv] : ext)
-            if (eat(tok)) { r.adds.push_back(iv); found = true; break; }
+            if (eat(tok))
+            {
+                if (tok == fl + "11") r.e = iv;   // 4 is also an add3
+                else                  r.adds.push_back(iv);
+                r.th13 = r.th13 || tok == "13";
+                found = true;
+                break;
+            }
         if (!found) { r.ok = false; return r; }
     }
-    if (eat("no3")) r.t = -1;
-    if (eat("no5")) r.f = -1;
+    if (eat("no3,5"))    r.t = r.f = -1;
+    else if (eat("no3")) r.t = -1;
+    else if (eat("no5")) r.f = -1;
     r.ok = r.ok && i == name.size();
     return r;
 }
@@ -214,12 +266,15 @@ std::string labelMismatch(const StepView& v, const Chord& ch)
         std::vector<std::pair<int, std::string>> names = { { 0, "R" } };
         if (r.t >= 0) names.emplace_back(r.t, r.t == 2 ? "2" : r.t == 5 ? "4" : "3");
         if (r.f >= 0) names.emplace_back(r.f, "5");
-        if (r.sv >= 0) names.emplace_back(r.sv, r.sv == 9 && !(r.t == 3 && r.f == 6) ? "6" : "7");
+        if (r.sv >= 0) names.emplace_back(r.sv, r.sv == 8 ? fl + "6" : r.sv == 9 && !(r.t == 3 && r.f == 6) ? "6" : "7");
+        if (r.n >= 0) names.emplace_back(r.n, r.n == 1 ? fl + "9" : r.n == 3 ? sh + "9" : "9");
+        if (r.e >= 0) names.emplace_back(r.e, r.e == 4 ? fl + "11" : r.e == 6 ? sh + "11" : "11");
+        if (r.th >= 0) names.emplace_back(r.th, r.th == 8 ? fl + "13" : "13");
         for (int a : r.adds)
-            names.emplace_back(a, a == 1 ? fl + "9" : a == 3 ? sh + "9" : a == 6 ? sh + "11" : a == 8 ? fl + "13"
+            names.emplace_back(a, a == 9 && r.th13 ? "13" : a == 1 ? fl + "9" : a == 3 ? sh + "9" : a == 6 ? sh + "11" : a == 8 ? fl + "13"
                                                     : std::string(kAddName[a]));
         for (const auto& [iv, n] : names)
-            if (iv == d) want = n;
+            if (iv == d && (want.empty() || n == g)) want = n;
         if (want.empty()) return "plays " + std::to_string(v.note) + ", no member of " + name;
     }
     if (g == want) return {};
@@ -617,7 +672,7 @@ int main(int argc, char** argv)
         c.chordDegrees = { 1, 6, 3, 7 };
         c.stepsPerBar = 8; c.pulses = 3;
         c.layer = Layer::Octave;
-        c.ext7 = true;
+        c.ext = kExt7;
         const Run r = play(c, 0.0, 8 * B);
         printBars(r, B, 0, 4, c.stepsPerBar);
         commonChecks(r, c, B, 8, "stab/octave");
@@ -728,7 +783,7 @@ int main(int argc, char** argv)
                 switch (rnd(12))
                 {
                     case 0: c.part = static_cast<Part>(rnd(4)); break;
-                    case 1: c.layer = static_cast<Layer>(rnd(4)); break;
+                    case 1: c.layer = static_cast<Layer>(rnd(5)); break;
                     case 2: c.slide = rnd(2) ? 0.9f : 0.0f; break;
                     case 3: c.stepsPerBar = 1 << rnd(5); c.pulses = 1 + rnd(c.stepsPerBar * c.len); break;
                     case 4: c.harm = static_cast<Harm>(rnd(3)); break;
@@ -927,7 +982,7 @@ int main(int argc, char** argv)
             cc.form = Form::AAAB;
             cc.evolve = 1.0f;
             cc.variation = 0.0f;
-            const Motif f = fitMotif(generateMotif(2293, 1, cc), cc);
+            const Motif f = fitMotif(generateMotif(38, 1, cc), cc);
             const Motif h1 = evolvedMotif(f, cc, 1), h2 = evolvedMotif(f, cc, 2);
             BarRender scratch;
             int p1 = -1, pp1 = -1, p2 = -1, pp2 = -1;
@@ -951,7 +1006,7 @@ int main(int argc, char** argv)
             const Act undo = [](T5ynthPhraseSequencer& s) { s.undo(); };
             const Act stopStart = [](T5ynthPhraseSequencer& s) { s.stop(); s.start(); };
             for (Harm h : { Harm::Pedal, Harm::Chords })
-                for (std::uint32_t seed : { 2293u, 777u, 4242u, 31337u, 182150u })
+                for (std::uint32_t seed : { 38u, 777u, 4242u, 31337u, 182150u })
                 {
                     Config hc = cc;
                     hc.harm = h;
@@ -1067,7 +1122,7 @@ int main(int argc, char** argv)
                 int resumeRuns = 0;
                 const Act stopKeepStay = [&](T5ynthPhraseSequencer& s) { s.stop(); s.keep(); kept = s.getStoredMotif(); };
                 for (Harm h : { Harm::Pedal, Harm::Chords })
-                    for (std::uint32_t seed : { 2293u, 777u, 4242u, 31337u, 182150u, 15851u })
+                    for (std::uint32_t seed : { 38u, 777u, 4242u, 31337u, 182150u, 15851u })
                     {
                         Config hc = cc;
                         hc.harm = h;
@@ -2461,7 +2516,7 @@ int main(int argc, char** argv)
                 c.variation = static_cast<float>(pick({ 0.5, 1.0 }));
                 c.slide = static_cast<float>(pick({ 0.0, 0.5 }));
                 c.shuffle = static_cast<float>(pick({ 0.0, 0.6 }));
-                c.layer = static_cast<Layer>(I(0, 3));
+                c.layer = static_cast<Layer>(I(0, 4));
                 c.gate = static_cast<float>(pick({ 0.1, 0.2, 0.3 }));
                 static const int meters[4][2] = { { 4, 4 }, { 3, 4 }, { 5, 16 }, { 7, 8 } };
                 const int m = I(0, 3);
@@ -3045,6 +3100,7 @@ int main(int argc, char** argv)
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.chordRateBars = 1;
             c.evolve = static_cast<float>(U(3, 10)) / 10.0f;
             c.variation = 0.0f; c.slide = 0.0f; c.shuffle = 0.0f;
@@ -3225,6 +3281,7 @@ int main(int argc, char** argv)
             c.part = static_cast<Part>(U(1, 3));   // Riff, Lead, Stab
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.len = U(1, 2); c.pulses = U(2, 12); c.rotation = U(0, 7);
             c.phraseBars = 8;
@@ -3294,6 +3351,7 @@ int main(int argc, char** argv)
             c.part = Part::Stab;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.len = U(1, 2); c.pulses = U(2, 12); c.rotation = U(0, 7);
             c.phraseBars = 8;
@@ -3348,6 +3406,7 @@ int main(int argc, char** argv)
             c.part = U(0, 1) ? Part::Riff : Part::Lead;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = U(0, 1) ? 16 : (U(0, 1) ? 8 : 4);
             c.len = U(1, 2); c.pulses = U(1, 8); c.rotation = U(0, 7);
             c.phraseBars = U(0, 2) ? 4 : 8;
@@ -3486,6 +3545,7 @@ int main(int argc, char** argv)
             c.part = static_cast<Part>(U(0, 3));   // Bass, Riff, Lead, Stab
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.len = U(1, 2); c.pulses = U(2, 12); c.rotation = U(0, 7);
             c.phraseBars = 8;
@@ -3671,6 +3731,7 @@ int main(int argc, char** argv)
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.chordRateBars = 1;
             c.evolve = static_cast<float>(U(0, 10)) / 10.0f;
             c.form = U(0, 2) == 0 ? static_cast<Form>(U(0, 2)) : Form::ABAB;
@@ -3740,12 +3801,23 @@ int main(int argc, char** argv)
             std::function<Fn(int, int)> stored;
             int operator()(int b, bool own) const { return notes(b, own).first; }
         };
+        // The line `line` as the starting point of an Evolve turn: it plays in
+        // phrase `phrase` and evolves from the next one on (§3.8).
+        auto startingIn = [](Motif line, int phrase) {
+            line.origin = phrase;
+            line.leadInKept = false;
+            return line;
+        };
+        // What phrase p plays when phrase 2 latches the Evolve of `after`.
+        auto playedMotif = [startingIn](const Motif& f, const Config& c, const Config& after, int p) {
+            return p >= 2 ? evolvedMotif(startingIn(evolvedMotif(f, c, 1), 1), after, p) : evolvedMotif(f, c, p);
+        };
         auto entryOf = [&](const Config& c, const Config& after, const Motif& m, const Meter& me) {
             const Motif f = fitMotif(m, c);
             Entry e;
-            e.notes = [c, after, f, me](int b, bool own) {
+            e.notes = [c, after, f, me, playedMotif](int b, bool own) {
                 const int N = phraseBarsOf(c);
-                auto motifOf = [&](int p) { return evolvedMotif(f, p >= 2 ? after : c, p); };
+                auto motifOf = [&](int p) { return playedMotif(f, c, after, p); };
                 const int pb = floorDiv(b - 1, N);
                 BarRender scratch;
                 int p = -1, pp = -1;
@@ -3753,10 +3825,10 @@ int main(int argc, char** argv)
                            nullptr, scratch, p, pp);
                 return std::make_pair(p, pp);
             };
-            e.stored = [c, after, f](int b, int k) {
+            e.stored = [c, after, f, playedMotif](int b, int k) {
                 const int p = floorDiv(b, phraseBarsOf(c));
                 const Config& cp = p >= 2 ? after : c;
-                const Motif mp = evolvedMotif(f, cp, p);
+                const Motif mp = playedMotif(f, c, after, p);
                 std::array<bool, kMaxMotifSteps> heads {};
                 computeHeads(mp, heads);
                 const BarVariation v = variationForBar(mp, heads, cp, b);
@@ -4145,20 +4217,17 @@ int main(int argc, char** argv)
         // that is all last beat (the bar re-renders, and the view read after
         // the turn shows it). Oracle of 32, for what sounds from the block of
         // the turn on; the same trial unturned counts the heads the turn
-        // moves. Phrase 2 enters from phrase 1's last bar as it played, with
-        // the Evolve phrase 1 latched: at the entry the sequencer re-derived
-        // phrase 1 with the turned value, and phrase 2's first bar entered
-        // from a bar that never sounded. So it does when the sequencer
-        // rebuilds its phrases later: the same trial played again has the
-        // motif published as it is in a bar of phrase 2 or 3 (a host
-        // restoring its state; a third of the trials) and Keep in the next.
-        // Nothing that plays changes, the oracle of 32 holds, and Keep keeps
-        // the phrase before as it played as the lead-in. A rebuild derived
-        // that phrase with the Evolve the playing phrase latched, and the
-        // first bar re-rendered from it; Keep kept it. In another third the
-        // transport stops and starts there instead: a locate has no phrase
-        // before that played (§3.9), so from there on everything plays and
-        // Keep keeps as when playback starts there with Evolve turned.
+        // moves. Phrase 2 plays phrase 1's line, evolved once by the turned
+        // value, and enters from phrase 1's last bar as it played. So it does
+        // when the sequencer rebuilds its phrases later: the same trial played
+        // again has the motif refitted in a bar of phrase 2 or 3 (Len away and
+        // back between two blocks; a third of the trials) and Keep in the
+        // next. Nothing that plays changes, the oracle of 32 holds, and Keep
+        // keeps the phrase before as it played as the lead-in. In another
+        // third the transport stops and starts there instead, or the motif is
+        // published again (a host restoring its state): both begin from the
+        // stored motif, so from there on everything plays and Keep keeps as
+        // when playback starts there with Evolve turned.
         auto sameBody = [](const MotifBody& a, const MotifBody& b) {
             if (a.len != b.len || a.stepsPerBar != b.stepsPerBar) return false;
             for (int k = 0; k < a.numSteps(); ++k)
@@ -4170,8 +4239,8 @@ int main(int argc, char** argv)
             return true;
         };
         Tally two, again;
-        int republished = 0, republished3 = 0, republishedLater = 0, keptChecked = 0, keptBad = 0, viewsDiffer = 0, onsDiffer = 0;
-        int restarted = 0, restartedEntry = 0, restartDiffer = 0;
+        int refitted = 0, refitted3 = 0, refittedLater = 0, keptChecked = 0, keptBad = 0, viewsDiffer = 0, onsDiffer = 0;
+        int restarted = 0, republished = 0, restartedEntry = 0, restartDiffer = 0;
         std::string keptWhy, againWhy, restartWhy;
         for (int t = 0; t < 1000; ++t)
         {
@@ -4192,7 +4261,7 @@ int main(int argc, char** argv)
             turned.evolve = turnTo;
 
             const int P = N < 16 && U(0, 1) ? 3 : 2;   // 40 bars hold phrase 3's second bar
-            const bool republish = t % 3 == 0, restart = t % 3 == 2;
+            const bool refit = t % 3 == 0, restart = t % 3 == 2, republish = t % 6 == 5;
             // In the phrase's first bar in half the trials, else in a later
             // one: the re-render shows the entry, Keep after it the lead-in.
             const int repBar = P * N + (U(0, 1) ? 0 : U(1, std::min(N - 2, kBars - 2 - P * N)));
@@ -4203,19 +4272,30 @@ int main(int argc, char** argv)
             Line line2;
             double turnedAt2 = -1.0;
             const Run r2 = playLine(c, me, m, turnQ, turnTo, line2, turnedAt2, [&](T5ynthPhraseSequencer& s, double q) {
-                if ((republish || restart) && !repDone && q >= republishQ)
+                if ((refit || restart) && !repDone && q >= republishQ)
                 {
-                    if (republish)
+                    if (refit)
                     {
-                        s.setStoredMotif(s.getStoredMotif());
-                        ++republished;
-                        republished3 += P == 3;
-                        republishedLater += repBar > P * N;
+                        Config away = turned;
+                        away.len = 3 - turned.len;
+                        s.setConfig(away);
+                        s.setConfig(turned);
+                        ++refitted;
+                        refitted3 += P == 3;
+                        refittedLater += repBar > P * N;
                     }
                     else
                     {
-                        s.stop();
-                        s.start();
+                        if (republish)
+                        {
+                            s.setStoredMotif(s.getStoredMotif());
+                            ++republished;
+                        }
+                        else
+                        {
+                            s.stop();
+                            s.start();
+                        }
                         restartedAt = q;
                     }
                     repDone = true;
@@ -4258,10 +4338,13 @@ int main(int argc, char** argv)
                             break;
                         }
                     }
+                // An onset on the very sample of the publication: a start there
+                // plays it, playback going on has played it before.
+                const double onsAt = restartedAt + (republish ? 1.5 * kOneSampleQ : -1.0e-9);
                 auto onsFrom = [&](const Run& run) {
                     std::vector<Played> v;
                     for (const Played& e : run.events)
-                        if (e.ev.type == VoiceEvent::Type::NoteOn && e.q >= restartedAt - 1.0e-9) v.push_back(e);
+                        if (e.ev.type == VoiceEvent::Type::NoteOn && e.q >= onsAt) v.push_back(e);
                     return v;
                 };
                 const std::vector<Played> a = onsFrom(rf), b = onsFrom(r2);
@@ -4277,7 +4360,8 @@ int main(int argc, char** argv)
                 // Does the entry depend on the phrase before at all?
                 restartedEntry += !sameBody(evolvedMotif(fitMotif(m, c), c, P - 1), evolvedMotif(fitMotif(m, c), turned, P - 1));
                 if (!diff.empty() && restartDiffer++ < 3)
-                    restartWhy += " | t " + std::to_string(t) + " phrase " + std::to_string(P) + ": " + diff;
+                    restartWhy += " | t " + std::to_string(t) + (republish ? " republished" : "") + " phrase "
+                                  + std::to_string(P) + ": " + diff;
             }
             else
             {
@@ -4292,7 +4376,7 @@ int main(int argc, char** argv)
                         {
                             viewSame = false;
                             if (viewsDiffer < 3)
-                                againWhy += " | t " + std::to_string(t) + (republish ? " republished" : "") + ": bar "
+                                againWhy += " | t " + std::to_string(t) + (refit ? " refitted" : "") + ": bar "
                                             + std::to_string(b) + " step " + std::to_string(k) + " note "
                                             + std::to_string(x.note) + " vs " + std::to_string(y.note);
                             break;
@@ -4307,9 +4391,9 @@ int main(int argc, char** argv)
                 if (keepDone)
                 {
                     ++keptChecked;
-                    const Motif played = evolvedMotif(fitMotif(m, c), P == 2 ? c : turned, P - 1);
+                    const Motif played = playedMotif(fitMotif(m, c), c, turned, P - 1);
                     if ((!kept.leadInKept || !sameBody(kept.leadIn, played)) && keptBad++ < 3)
-                        keptWhy += " | t " + std::to_string(t) + " phrase " + std::to_string(P) + (republish ? " republished" : "");
+                        keptWhy += " | t " + std::to_string(t) + " phrase " + std::to_string(P) + (refit ? " refitted" : "");
                 }
 
                 checkRun(t, c, me, entryOf(c, turned, m, me), line2, r2, turnedAt2, nullptr, again);
@@ -4341,16 +4425,17 @@ int main(int argc, char** argv)
                                  "note the bar enters with, the last bar of the phrase before as it played ("
                                  + std::to_string(two.entryBad) + " of " + std::to_string(two.entryChecked) + " off)"
                                  + two.entryWhy);
-        check(republished > 300 && republished3 > 50 && republishedLater > 100 && keptChecked > 600 && again.entryFirst > 0,
-              "Evolve turned, phrases rebuilt later: motif published again (" + std::to_string(republished) + ", "
-                  + std::to_string(republished3) + " in phrase 3, " + std::to_string(republishedLater)
+        check(refitted > 300 && refitted3 > 50 && refittedLater > 100 && keptChecked > 600 && again.entryFirst > 0,
+              "Evolve turned, phrases rebuilt later: motif refitted (" + std::to_string(refitted) + ", "
+                  + std::to_string(refitted3) + " in phrase 3, " + std::to_string(refittedLater)
                   + " after its first bar), Keep (" + std::to_string(keptChecked)
                   + "), embellishments opening a phrase's first bar (" + std::to_string(again.entryFirst) + ")");
-        check(restarted > 300 && restartedEntry > 100,
-              "Evolve turned, transport stopped and started later: " + std::to_string(restarted) + " trials, "
+        check(restarted > 300 && republished > 150 && restartedEntry > 100,
+              "Evolve turned, transport stopped and started or the motif published again later: "
+                  + std::to_string(restarted) + " trials, " + std::to_string(republished) + " published again, "
                   + std::to_string(restartedEntry) + " where the phrase before plays another motif with Evolve turned");
-        check(restartDiffer == 0, "Evolve turned, transport stopped and started later: everything plays and Keep keeps as "
-                                  "from a start there (" + std::to_string(restartDiffer) + " of " + std::to_string(restarted)
+        check(restartDiffer == 0, "Evolve turned, transport stopped and started or the motif published again later: "
+                                  "everything plays and Keep keeps as from a start there (" + std::to_string(restartDiffer) + " of " + std::to_string(restarted)
                                   + " differ)" + restartWhy);
         check(viewsDiffer == 0 && onsDiffer == 0,
               "Evolve turned, phrases rebuilt later: every bar renders and plays as without the rebuild ("
@@ -4363,14 +4448,14 @@ int main(int argc, char** argv)
         check(keptBad == 0, "Evolve turned: Keep keeps the phrase before as it played as the lead-in ("
                                 + std::to_string(keptBad) + " of " + std::to_string(keptChecked) + " off)" + keptWhy);
 
-        // Evolve turns in phrase 1 and phrase 2 latches it; in phrase 2 the
+        // Evolve turns in phrase 0 and phrase 1 latches it; in phrase 1 the
         // phrase length shrinks. That numbers the phrases anew: the bar
-        // playing lies in a later phrase, and the phrase before it never
-        // played as such. Like a locate, the sequencer derives it with the
-        // Evolve the playing phrase latched, so from the change on everything
-        // plays, and Keep in the next bar keeps, as when playback starts
-        // there with the new length and Evolve turned. The change falls early
-        // in the bar, so the bar's view is read after its re-render.
+        // playing lies in a later phrase. Phrase 0's line stays the starting
+        // point and evolves from bar N on, where it did: from the change on
+        // everything plays, and Keep in the next bar keeps, as when playback
+        // starts there from that line with the new length and Evolve turned.
+        // The change falls early in the bar, so the bar's view is read after
+        // its re-render.
         int renumbered = 0, renumberedEntry = 0, renumberDiffer = 0;
         std::string renumberWhy;
         for (int t = 0; t < 300; ++t)
@@ -4414,7 +4499,8 @@ int main(int argc, char** argv)
             double unused = -1.0;
             bool freshKept = false;
             Motif keptFresh;
-            const Run rf = playLine(changed, me, m, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
+            const Motif from = startingIn(fitMotif(m, c), N / changed.phraseBars - 1);
+            const Run rf = playLine(changed, me, from, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
                 if (!freshKept && q >= keepQ)
                 {
                     s.keep();
@@ -4466,7 +4552,7 @@ int main(int argc, char** argv)
               "Evolve turned, phrase length shortened later: " + std::to_string(renumbered) + " trials, "
                   + std::to_string(renumberedEntry) + " where the phrase before plays another motif with Evolve turned");
         check(renumberDiffer == 0, "Evolve turned, phrase length shortened later: everything plays and Keep keeps as "
-                                   "from a start there (" + std::to_string(renumberDiffer) + " of "
+                                   "from a start there from the line it turned on (" + std::to_string(renumberDiffer) + " of "
                                    + std::to_string(renumbered) + " differ)" + renumberWhy);
 
         // The phrase length goes away and comes back. Run x against run y
@@ -4503,11 +4589,9 @@ int main(int argc, char** argv)
 
         // (a) Evolve turns in phrase 2 and phrase 3 latches it. In phrase 3
         // the length goes to another and comes back, within one phrase as
-        // the other length numbers them. Phrase 3 was entered with the length
-        // that comes back, so the phrases are numbered as they played: the
-        // phrase before is phrase 2 with the Evolve it latched, and from the
-        // return on everything plays, and Keep later in phrase 3 keeps, as
-        // without the excursion. The excursion starts early in a bar, half
+        // the other length numbers them. The length that comes back numbers the
+        // phrases as they played: from the return on everything plays, and
+        // Keep later in phrase 3 keeps, as without the excursion. The excursion starts early in a bar, half
         // the time phrase 3's first, which enters from phrase 2, and lasts
         // two blocks or into a later bar.
         int awayChecked = 0, awayFirst = 0, awayLong = 0, awayMatters = 0, awayDiffer = 0;
@@ -4594,10 +4678,9 @@ int main(int argc, char** argv)
         // (c) As (a), but the length comes back in phrase 4, as the length
         // that comes back numbers them. A longer length has no boundary at
         // phrase 4's start, so phrase 4 was never entered; a shorter one
-        // entered phrases of its own. Either way the phrase playing is not
-        // the phrase last entered: the phrases are numbered anew, and from
-        // the return on everything plays, and Keep keeps, as when playback
-        // starts there. Half the returns fall in phrase 4's first bar.
+        // entered phrases of its own. From the return on everything plays,
+        // and Keep keeps, as when playback starts there from the line Evolve
+        // turned on. Half the returns fall in phrase 4's first bar.
         int crossed = 0, crossedLonger = 0, crossedFirst = 0, crossedMatters = 0, crossDiffer = 0;
         std::string crossWhy;
         for (int t = 0; t < 300; ++t)
@@ -4646,7 +4729,8 @@ int main(int argc, char** argv)
             bool freshKept = false;
             Motif keptFresh;
             Line fresh;
-            const Run rf = playLine(turned, me, m, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
+            const Motif from = startingIn(evolvedMotif(fitMotif(m, c), c, 1), 1);
+            const Run rf = playLine(turned, me, from, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
                 if (!freshKept && q >= keepQ)
                 {
                     s.keep();
@@ -4670,16 +4754,17 @@ int main(int argc, char** argv)
                   + std::to_string(crossedMatters) + " where the phrase before plays another motif with Evolve turned), "
                   + std::to_string(crossedFirst) + " back in the phrase's first bar");
         check(crossDiffer == 0, "Evolve turned, phrase length away from the phrase that latched it and back in the next: "
-                                "everything plays and Keep keeps as from a start there ("
+                                "everything plays and Keep keeps as from a start there from the line it turned on ("
                                 + std::to_string(crossDiffer) + " of " + std::to_string(crossed) + " differ)" + crossWhy);
 
         // (b) The length goes to another in phrase 1 or later, before
         // phrase j (j >= 2 as the other length numbers them); Evolve turns in
         // phrase j and phrase j + 1 latches it, entered with the other
         // length. In phrase j + 1 the length comes back. That numbers the
-        // phrases anew: the phrase before the bar playing never played as
-        // such, and from the return on everything plays, and Keep keeps, as
-        // when playback starts there with Evolve turned.
+        // phrases anew: phrase j's line evolves from the first phrase that
+        // starts where phrase j + 1 did or later, and from the return on
+        // everything plays, and Keep keeps, as when playback starts there
+        // from that line with Evolve turned.
         int returned = 0, returnedMatters = 0, returnDiffer = 0;
         std::string returnWhy;
         for (int t = 0; t < 300; ++t)
@@ -4736,7 +4821,8 @@ int main(int argc, char** argv)
             bool freshKept = false;
             Motif keptFresh;
             Line fresh;
-            const Run rf = playLine(turned, me, m, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
+            const Motif from = startingIn(evolvedMotif(fitMotif(m, c), c, j - 1), (j * M + N - 1) / N - 1);
+            const Run rf = playLine(turned, me, from, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
                 if (!freshKept && q >= keepQ)
                 {
                     s.keep();
@@ -4758,7 +4844,7 @@ int main(int argc, char** argv)
                   + std::to_string(returned) + " trials, " + std::to_string(returnedMatters)
                   + " where the phrase before plays another motif with Evolve turned");
         check(returnDiffer == 0, "Evolve turned, latched in a phrase entered with another length that then comes back: "
-                                 "everything plays and Keep keeps as from a start there ("
+                                 "everything plays and Keep keeps as from a start there from the line it turned on ("
                                  + std::to_string(returnDiffer) + " of " + std::to_string(returned) + " differ)"
                                  + returnWhy);
 
@@ -4768,7 +4854,7 @@ int main(int argc, char** argv)
         // half the time in its first bar, the length goes to another: that
         // numbers the phrases anew though phrase 0 keeps its number, and from
         // the change on everything plays, and Keep keeps, as when playback
-        // starts there with Evolve turned.
+        // starts there from phrase -1's line with Evolve turned.
         int zeroed = 0, zeroedFirst = 0, zeroedMatters = 0, zeroDiffer = 0;
         std::string zeroWhy;
         for (int t = 0; t < 300; ++t)
@@ -4817,7 +4903,8 @@ int main(int argc, char** argv)
             bool freshKept = false;
             Motif keptFresh;
             Line fresh;
-            const Run rf = playLine(changed, me, m, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
+            const Motif from = startingIn(evolvedMotif(fitMotif(m, c), c, -1), -1);
+            const Run rf = playLine(changed, me, from, -1.0, 0.0f, fresh, unused, [&](T5ynthPhraseSequencer& s, double q) {
                 if (!freshKept && q >= keepQ)
                 {
                     s.keep();
@@ -4839,14 +4926,13 @@ int main(int argc, char** argv)
                   + " trials, " + std::to_string(zeroedFirst) + " in its first bar, " + std::to_string(zeroedMatters)
                   + " where phrase -1 plays another motif with Evolve turned");
         check(zeroDiffer == 0, "Evolve turned in a host's pre-roll, phrase length changed in phrase 0: everything plays "
-                               "and Keep keeps as from a start there ("
+                               "and Keep keeps as from a start there from the line it turned on ("
                                + std::to_string(zeroDiffer) + " of " + std::to_string(zeroed) + " differ)" + zeroWhy);
 
         // (e) Playback starts with one phrase length and goes to another in
         // phrase 0; the phrases from phrase 1 on are entered with that one.
         // Evolve turns in phrase 1 and phrase 2 latches it. A rebuild in
-        // phrase 2 (the motif published again, half the time in its first
-        // bar) keeps the phrase before as it played: everything plays, and
+        // phrase 2 (the motif refitted, half the time in its first bar) keeps the phrase before as it played: everything plays, and
         // Keep in the next bar keeps, as without the rebuild.
         int startedOther = 0, startedFirst = 0, startedMatters = 0, startedDiffer = 0;
         std::string startedWhy;
@@ -4868,7 +4954,7 @@ int main(int argc, char** argv)
             turned.evolve = turnTo;
             const int repBar = 2 * N + (U(0, 1) ? 0 : U(1, N - 2));
             const double repQ = me.barLenQ * repBar + 0.25 * U(0, before), keepQ = me.barLenQ * (repBar + 1);
-            auto run = [&](bool republish, Line& line, Motif& kept) {
+            auto run = [&](bool refit, Line& line, Motif& kept) {
                 double unused = -1.0, chAt = -1.0, turnAt = -1.0;
                 bool repDone = false, keepDone = false;
                 return playLine(begun, me, m, -1.0, 0.0f, line, unused, [&](T5ynthPhraseSequencer& s, double q) {
@@ -4882,9 +4968,12 @@ int main(int argc, char** argv)
                         s.setConfig(turned);
                         turnAt = q;
                     }
-                    if (republish && !repDone && q >= repQ)
+                    if (refit && !repDone && q >= repQ)
                     {
-                        s.setStoredMotif(s.getStoredMotif());
+                        Config away = turned;
+                        away.len = 3 - turned.len;
+                        s.setConfig(away);
+                        s.setConfig(turned);
                         repDone = true;
                     }
                     if (!keepDone && q >= keepQ)
@@ -4943,6 +5032,7 @@ int main(int argc, char** argv)
             c.part = pick < 2 ? Part::Bass : pick == 2 ? Part::Riff : Part::Lead;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.len = U(1, 2); c.pulses = U(2, 12); c.rotation = U(0, 7);
             c.phraseBars = 4 << U(0, 2);
@@ -5110,6 +5200,7 @@ int main(int argc, char** argv)
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.phraseBars = kPhraseBars[U(0, 2)];
             c.form = static_cast<Form>(U(0, 3));
             c.variation = static_cast<float>(U(0, 5)) / 5.0f;
@@ -5231,6 +5322,7 @@ int main(int argc, char** argv)
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.phraseBars = kPhraseBars[U(0, 2)];
             c.form = static_cast<Form>(U(0, 3));
             c.variation = static_cast<float>(U(0, 5)) / 5.0f;
@@ -5344,6 +5436,7 @@ int main(int argc, char** argv)
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.phraseBars = kPhraseBars[U(0, 2)];
             c.form = static_cast<Form>(U(0, 3));
             c.variation = static_cast<float>(U(0, 5)) / 5.0f;
@@ -5462,7 +5555,7 @@ int main(int argc, char** argv)
         // voice: the held note ends at its onset. Any layer beside the line.
         int swTrials = 0, swIn = 0, swAcross = 0, swEnded = 0, swStab = 0, swOff = 0, swErrs = 0;
         std::string swWhy;
-        for (int t = 0; t < 1500; ++t)
+        for (int t = 0; t < 4000; ++t)
         {
             Config c = randomConfig();
             c.layer = kLayers[U(0, 3)];
@@ -5601,6 +5694,7 @@ int main(int argc, char** argv)
             Config c = base();
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = U(0, 1) ? 16 : 8;
             const bool restsIn = U(0, 3) == 0;
             c.len = restsIn ? 2 : U(1, 2); c.pulses = U(2, 14); c.rotation = U(0, 7);
@@ -5734,7 +5828,7 @@ int main(int argc, char** argv)
                     }
             }
 
-            if (c.layer == Layer::Chord)
+            if (c.layer == Layer::Chord || c.layer == Layer::ChordPlus)
             {
                 chordOnHead += wasHead;
                 for (int e = 0; e < r.count; ++e)
@@ -5859,7 +5953,7 @@ int main(int argc, char** argv)
             c.evolve = U(0, 1) ? 0.0f : 0.5f;
             c.slide = 0.5f * static_cast<float>(U(0, 2));
             c.shuffle = U(0, 1) ? 0.0f : 0.4f;
-            c.layer = static_cast<Layer>(U(0, 3));
+            c.layer = static_cast<Layer>(U(0, 4));
             const int mi = U(0, 8);
             const int tsNum = kMeters[mi][0], tsDen = kMeters[mi][1];
             const double barLenQ = 4.0 * tsNum / tsDen, beatQ = 4.0 / tsDen;
@@ -5871,7 +5965,7 @@ int main(int argc, char** argv)
             const int deg = U(1, 7);
             Config k = c; k.harm = Harm::Keys;
             Config d = c; d.harm = Harm::Chords; d.chordDegrees = { deg, 0, 0, 0 };
-            const std::vector<int> held = triadOf(chordForDegree(deg - 1, c.scaleType, c.scaleRoot, c.ext7));
+            const std::vector<int> held = triadOf(chordForDegree(deg - 1, c.scaleType, c.scaleRoot, c.ext));
             const int bars = 48;
             const Run rk = play(k, 0.0, bars * barLenQ, tsNum, tsDen, { { 0.0, held } }, seed);
             const Run rd = play(d, 0.0, bars * barLenQ, tsNum, tsDen, {}, seed);
@@ -5895,7 +5989,7 @@ int main(int argc, char** argv)
                 const double bQ = b * barLenQ;
                 const bool inside = rep == 3 && tsNum >= 2;   // effective on bar b − 1's second beat
                 Config k2 = c; k2.harm = Harm::Keys; k2.evolve = 0.0f; k2.layer = Layer::Off;
-                const std::vector<int> next = triadOf(chordForDegree((deg - 1 + U(1, 6)) % 7, c.scaleType, c.scaleRoot, c.ext7));
+                const std::vector<int> next = triadOf(chordForDegree((deg - 1 + U(1, 6)) % 7, c.scaleType, c.scaleRoot, c.ext));
                 const double tc = inside ? bQ - barLenQ + 0.5 * beatQ : bQ - 0.5 * beatQ;
                 const Run r2 = play(k2, 0.0, (b + 1) * barLenQ, tsNum, tsDen, { { 0.0, held }, { tc, next } }, seed);
                 errs += r2.hangs + r2.orphanOffs + r2.badGlides + r2.sounding;
@@ -5942,12 +6036,12 @@ int main(int argc, char** argv)
             {
                 const int beats = static_cast<int>(std::llround(locBar * barLenQ / beatQ)) + 4;
                 keys.push_back({ (U(0, beats) + 0.5) * beatQ,
-                                 triadOf(chordForDegree(U(0, 6), c.scaleType, c.scaleRoot, c.ext7)) });
+                                 triadOf(chordForDegree(U(0, 6), c.scaleType, c.scaleRoot, c.ext)) });
             }
             // And one in the located bar's first beat: the bar entered keeps
             // the chord it was entered from when a re-render takes the new one.
             keys.push_back({ locBar * barLenQ + 0.5 * beatQ,
-                             triadOf(chordForDegree(U(0, 6), c.scaleType, c.scaleRoot, c.ext7)) });
+                             triadOf(chordForDegree(U(0, 6), c.scaleType, c.scaleRoot, c.ext)) });
             std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             const double locQ = locBar * barLenQ;
             bool atEntry = false;   // a change taking effect at the locate's downbeat: bar − 1 ended on the old chord
@@ -5970,7 +6064,7 @@ int main(int argc, char** argv)
             auto lineOf = [&](const Run& r) {
                 std::vector<Played> v;
                 for (const Played& p : onsInBars(r, barLenQ, locBar, toBar))
-                    if (c.layer != Layer::Chord || p.ev.strandId == -1) v.push_back(p);
+                    if ((c.layer != Layer::Chord && c.layer != Layer::ChordPlus) || p.ev.strandId == -1) v.push_back(p);
                 return v;
             };
             ++locates;
@@ -6006,7 +6100,7 @@ int main(int argc, char** argv)
         // notes after the turn.
         int turns = 0, turnOff = 0, turnMatters = 0, turnErrs = 0;
         std::string turnWhy;
-        for (int t = 0; t < 800; ++t)
+        for (int t = 0; t < 1000; ++t)
         {
             Config c = base();
             c.part = static_cast<Part>(U(0, 2));
@@ -6027,8 +6121,8 @@ int main(int argc, char** argv)
             const int deg = U(1, 7);
             Config d = c; d.harm = Harm::Chords; d.chordDegrees = { deg, 0, 0, 0 };
             Config k = d; k.harm = Harm::Keys;
-            const Chord stale = chordForDegree((deg - 1 + U(1, 6)) % 7, c.scaleType, c.scaleRoot, c.ext7);
-            const std::vector<int> held = triadOf(chordForDegree(deg - 1, c.scaleType, c.scaleRoot, c.ext7));
+            const Chord stale = chordForDegree((deg - 1 + U(1, 6)) % 7, c.scaleType, c.scaleRoot, c.ext);
+            const std::vector<int> held = triadOf(chordForDegree(deg - 1, c.scaleType, c.scaleRoot, c.ext));
             const int b = U(2, 12);
             const double bQ = b * barLenQ;
             const double turnQ = bQ + barLenQ * U(1, 15) / 16.0;
@@ -6063,9 +6157,9 @@ int main(int argc, char** argv)
                         v.push_back({ out.events[static_cast<size_t>(e)].onQ, out.events[static_cast<size_t>(e)].note });
                 return v;
             };
-            turnMatters += after(chordOf(triadOf(stale))) != after(chordForDegree(deg - 1, c.scaleType, c.scaleRoot, c.ext7));
+            turnMatters += after(chordOf(triadOf(stale))) != after(chordForDegree(deg - 1, c.scaleType, c.scaleRoot, c.ext));
         }
-        check(turns == 800 && turnMatters > 30 && turnOff == 0,
+        check(turns == 1000 && turnMatters > 30 && turnOff == 0,
               "Chords turned to Keys inside a bar: the bar plays on entered from the chord Chords ended bar − 1 on ("
                   + std::to_string(turnOff) + " of " + std::to_string(turns) + " off; " + std::to_string(turnMatters)
                   + " where entering from the Keys chord latched before plays other notes after the turn)" + turnWhy);
@@ -6089,7 +6183,7 @@ int main(int argc, char** argv)
         // here; every tone is the note its step plays; and its glyph names
         // that note as the bar's chord name does (Csus4's F a 4, Cadd9's D a
         // 9: the glyph showed the member, 3 and 5).
-        // Scales whose degrees lack members, Ext 3 and 7, Pedal, Chords and
+        // Scales whose degrees lack members, every Ext, Pedal, Chords and
         // Keys (one to four held keys: chords with no 3, no 5, neither).
         // B: the same through readView() and chordForGui while playing.
         std::mt19937 rng(38);
@@ -6100,19 +6194,25 @@ int main(int argc, char** argv)
                                            ScaleQuantizer::Ryukyu, ScaleQuantizer::Pelog, ScaleQuantizer::Off };
         auto memberWant = [](const Chord& ch, int member, int& oct) {
             if (ch.iv[static_cast<size_t>(member)] >= 0) return static_cast<Tone>(static_cast<int>(Tone::Root) + member);
+            if (member == Seventh && ch.iv[Sixth] >= 0) return Tone::Sixth;
             if (member == Seventh) { ++oct; return Tone::Root; }
-            const int other = member == Third ? Fifth : Third;
+            if (member == Sixth && ch.iv[Seventh] >= 0) return Tone::Seventh;
+            if (member == Ninth) return Tone::Root;
+            if (member == Eleventh && ch.iv[Third] >= 0) return Tone::Third;
+            if (member == Sixth && ch.iv[Fifth] >= 0) return Tone::Fifth;
+            const int other = member == Third || member == Eleventh ? Fifth : Third;
             return ch.iv[static_cast<size_t>(other)] >= 0 ? static_cast<Tone>(static_cast<int>(Tone::Root) + other)
                                                           : Tone::Root;
         };
-        auto randomConfig = [&]() {
+        auto randomConfig = [&](int t) {
             Config c = base();
             c.part = static_cast<Part>(U(0, 3));
             c.harm = static_cast<Harm>(U(0, 2));
             c.scaleType = kScales[U(0, static_cast<int>(std::size(kScales)) - 1)];
             c.scaleRoot = U(0, 11);
-            c.ext7 = U(0, 1) != 0;
+            c.ext = extFor(U(0, 1), t);
             c.chordDegrees = { U(1, 7), U(0, 7), U(0, 7), U(0, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = 4 << U(0, 2);
             c.len = U(1, 2); c.pulses = U(1, c.stepsPerBar); c.rotation = U(0, c.stepsPerBar - 1);
             c.phraseBars = 4 << U(0, 2);
@@ -6130,10 +6230,10 @@ int main(int argc, char** argv)
             return chordFromKeys(low, mask);
         };
 
-        enum { kSeventhAsRoot, kThirdAsFifth, kThirdAsRoot, kFifthAsThird, kFifthAsRoot,
+        enum { kNinthAsRoot, kEleventhAsOther, kSeventhAsRoot, kThirdAsFifth, kThirdAsRoot, kFifthAsThird, kFifthAsRoot,
                kCadRoot, kCadFifth, kCadSecond, kCadSecondAsMember, kLifted, kLiftedEmbellishment, kLiftedFill,
                kStab, kKeys, kSeen };
-        static const char* kSeenName[] = { "7 as R'", "3 as 5", "3 as R", "5 as 3", "5 as R",
+        static const char* kSeenName[] = { "9 as R", "11 as 3 or 5", "7 as R'", "3 as 5", "3 as R", "5 as 3", "5 as R",
                                            "cadence R", "cadence 5", "cadence 2", "cadence 2 a member", "lifted",
                                            "lifted embellishment", "lifted Fill", "Stab hits", "Keys bars" };
         // The open cadence over a pedal: the scale's next pitch class above
@@ -6141,7 +6241,7 @@ int main(int argc, char** argv)
         auto secondWant = [](const Chord& ch, std::uint16_t mask) {
             int d = 1;
             while (d < 12 && ((mask >> ((ch.rootPc + d) % 12)) & 1u) == 0) ++d;
-            for (int member = Third; member <= Seventh; ++member)
+            for (int member = Third; member <= Eleventh; ++member)
                 if (ch.iv[static_cast<size_t>(member)] == d) return static_cast<Tone>(static_cast<int>(Tone::Root) + member);
             return Tone::Second;
         };
@@ -6154,7 +6254,7 @@ int main(int argc, char** argv)
         };
         for (int t = 0; t < 4000; ++t)
         {
-            const Config c = randomConfig();
+            const Config c = randomConfig(t);
             const Motif m = fitMotif(generateMotif(static_cast<std::uint32_t>(38000 + t), 0, c), c);
             const double barLenQ = U(0, 3) == 0 ? 3.0 : 4.0;
             RenderInput in;
@@ -6207,7 +6307,9 @@ int main(int argc, char** argv)
                     oct = sl.octave;
                     want = memberWant(ch, sl.member, oct);
                     if (ch.iv[static_cast<size_t>(sl.member)] < 0)
-                        ++seen[sl.member == Seventh ? kSeventhAsRoot
+                        ++seen[sl.member == Ninth ? kNinthAsRoot
+                               : sl.member == Eleventh ? kEleventhAsOther
+                               : sl.member == Seventh ? kSeventhAsRoot
                                : sl.member == Third ? (want == Tone::Fifth ? kThirdAsFifth : kThirdAsRoot)
                                                     : (want == Tone::Third ? kFifthAsThird : kFifthAsRoot)];
                     oct += up;
@@ -6258,7 +6360,7 @@ int main(int argc, char** argv)
 
         // B: what readView() and chordForGui hand the GUI. Keys holds, after
         // Am, F7 and G5, chords whose added member is named by an extension
-        // (Cadd♭9, Cadd9, Cadd11, Cadd♯11, Cadd♭13, C7addmaj7no5), so the
+        // (Cadd♭9, Cadd9, Cadd11, Cadd♯11, C(♭6), C7addmaj7no5), so the
         // labels the view word carries above 7 go through its packing too.
         // ♯9 is no such label: held keys make it the minor third (Cmadd3).
         int bars = 0, named = 0, octaves = 0, seconds = 0, offB = 0, unnamed = 0;
@@ -6266,8 +6368,8 @@ int main(int argc, char** argv)
         std::string whyB;
         for (int t = 0; t < 120; ++t)
         {
-            Config c = randomConfig();
-            if (t % 3 == 0) { c.form = Form::ABAB; c.harm = Harm::Pedal; c.part = Part::Riff; }
+            Config c = randomConfig(t);
+            if (t % 4 == 0) { c.form = Form::ABAB; c.harm = Harm::Pedal; c.part = Part::Riff; }
             std::vector<std::pair<double, std::vector<int>>> keys;
             if (c.harm == Harm::Keys) keys = { { 0.0, { 45, 48, 52 } }, { 8.0, { 41, 45, 48, 51 } }, { 16.0, { 43, 50 } },
                                                { 24.0, { 36, 40, 43, 49 } }, { 32.0, { 36, 40, 43, 50 } },
@@ -6307,7 +6409,7 @@ int main(int argc, char** argv)
         std::string extSeen;
         bool extMet = true;
         for (ToneLabel l : { ToneLabel::Flat9, ToneLabel::Ninth, ToneLabel::Eleventh, ToneLabel::Sharp11,
-                             ToneLabel::Flat13, ToneLabel::Major7 })
+                             ToneLabel::Flat6, ToneLabel::Major7 })
         {
             const int seen = labelSeen[static_cast<size_t>(l)];
             extMet = extMet && seen >= 3;
@@ -6320,7 +6422,7 @@ int main(int argc, char** argv)
     std::printf("\n== 39. The view's texts: chord names, step glyphs, note names\n");
     {
         const std::string fl = "\xe2\x99\xad", sh = "\xe2\x99\xaf", dg = "\xc2\xb0", hd = "\xc3\xb8";
-        auto chord = [](int root, int t, int f, int sv) { Chord c; c.rootPc = root; c.iv = { 0, t, f, sv }; return c; };
+        auto chord = [](int root, int t, int f, int sv) { Chord c; c.rootPc = root; c.iv = { 0, t, f, sv, -1, -1, -1 }; return c; };
 
         // A: names written out, one per shape the scales give (every scale,
         // every degree, Ext 3 and 7 — the probe that listed them is the list
@@ -6339,9 +6441,9 @@ int main(int argc, char** argv)
             { 4, 5, 7, -1, "Esus4" },        { 0, 2, 7, -1, "Csus2" },        { 0, 4, -1, -1, "Cno5" },
             { 1, 3, -1, -1, "C#mno5" },      { 10, 3, 7, 10, "A#m7" },        { 6, 4, 7, -1, "F#" },
             // held keys only
-            { 0, -1, -1, -1, "Cno3no5" },    { 0, 4, 7, 2, "Cadd9" },         { 0, 4, 9, -1, "Cadd6no5" },
+            { 0, -1, -1, -1, "Cno3,5" },    { 0, 4, 7, 2, "Cadd9" },         { 0, 4, 9, -1, "Cadd6no5" },
             { 0, 9, 7, -1, "Cadd6no3" },     { 0, 1, 7, -1, "Cadd" + fl + "9no3" }, { 0, 3, 7, 4, "Cmadd3" },
-            { 0, 4, 7, 6, "Cadd" + sh + "11" }, { 0, 4, 7, 8, "Cadd" + fl + "13" }, { 0, 4, 7, 5, "Cadd11" },
+            { 0, 4, 7, 6, "Cadd" + sh + "11" }, { 0, 4, 7, 8, "C(" + fl + "6)" }, { 0, 4, 7, 5, "Cadd11" },
             { 0, 4, 11, 10, "C7addmaj7no5" }, { 0, 5, -1, 10, "C7sus4no5" }, { 0, 2, 6, -1, "Csus2(" + fl + "5)" },
             { 0, 3, 8, -1, "Cm(" + sh + "5)" }, { 0, 4, 6, -1, "C(" + fl + "5)" },
         };
@@ -6364,19 +6466,27 @@ int main(int argc, char** argv)
             ++names;
             const std::string name = chordNameText(c);
             const ChordRead r = readChordName(name);
-            const int t = c.iv[1], f = c.iv[2], sv = c.iv[3];
+            // A 6 names the chord where it has no 7, and is its 13 where it has.
+            const int t = c.iv[1], f = c.iv[2], sv = c.iv[3] >= 0 ? c.iv[3] : c.iv[6], n13 = c.iv[3] >= 0 ? c.iv[6] : -1;
             const bool tIn = t == 2 || t == 3 || t == 4 || t == 5, fIn = f == 6 || f == 7 || f == 8,
-                       sIn = sv == 9 || sv == 10 || sv == 11;
+                       sIn = sv >= 8 && sv <= 11;
+            const int n9 = c.iv[4], n11 = c.iv[5];
             std::vector<int> adds;
             if (t > 0 && !tIn) adds.push_back(t);
             if (f > 0 && !fIn) adds.push_back(f);
             if (sv > 0 && !sIn) adds.push_back(sv);
+            const size_t odd = adds.size();
+            // A 9, 11 or 13 the name does not count or alter is an add….
+            if (n9 > 0 && r.n < 0) adds.push_back(n9);
+            if (n11 > 0 && r.e < 0) adds.push_back(n11);
+            if (n13 > 0 && r.th < 0) adds.push_back(n13);
             std::vector<int> got = r.adds;
             std::sort(adds.begin(), adds.end());
             std::sort(got.begin(), got.end());
-            if (fromScale) scaleAdds += !adds.empty();
+            if (fromScale) scaleAdds += odd > 0 && !(odd == 1 && sv == 7);   // a 6 on the pitch of the 5: add5
             const bool same = r.ok && r.root == c.rootPc && r.t == (tIn ? t : -1) && r.f == (fIn ? f : -1)
-                              && r.sv == (sIn ? sv : -1) && got == adds;
+                              && r.sv == (sIn ? sv : -1) && got == adds
+                              && (r.n < 0 || r.n == n9) && (r.e < 0 || r.e == n11) && (r.th < 0 || r.th == n13);
             if (!same && offB++ < 6)
                 whyB += " | " + std::to_string(c.rootPc) + ":" + std::to_string(t) + "," + std::to_string(f) + ","
                         + std::to_string(sv) + " named " + name + (r.ok ? "" : " (unreadable)");
@@ -6384,8 +6494,8 @@ int main(int argc, char** argv)
         for (int sc = 0; sc < ScaleQuantizer::COUNT; ++sc)
             for (int d = 0; d < 7; ++d)
                 for (int root = 0; root < 12; ++root)
-                    for (int e7 = 0; e7 < 2; ++e7)
-                        verify(chordForDegree(d, sc, root, e7 != 0), true);
+                    for (int e = 0; e <= static_cast<int>(Ext::All); ++e)
+                        verify(chordForDegree(d, sc, root, static_cast<Ext>(e)), true);
         for (int low = 36; low < 48; ++low)
             for (int mask = 0; mask < 4096; ++mask)
                 verify(chordFromKeys(low, static_cast<std::uint16_t>(mask)), false);
@@ -6446,8 +6556,9 @@ int main(int argc, char** argv)
             c.part = static_cast<Part>(U(0, 3));
             c.harm = static_cast<Harm>(U(0, 2));
             c.scaleType = U(0, ScaleQuantizer::COUNT - 1);
-            c.ext7 = U(0, 1) != 0;
+            c.ext = extFor(U(0, 1), t);
             c.chordDegrees = { U(1, 7), U(0, 7), U(0, 7), U(0, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = 4 << U(0, 2);
             c.pulses = U(1, c.stepsPerBar);
             c.form = static_cast<Form>(U(0, 3));
@@ -6480,14 +6591,14 @@ int main(int argc, char** argv)
 
     // ── Chord labels: the Roman numerals the chord slots show (§3.3) ──
     {
-        auto row = [](int scaleType, bool ext7) {
+        auto row = [](int scaleType, Ext ext) {
             std::string out;
             for (int d = 0; d < degreeCount(scaleType); ++d)
-                out += (d ? " " : "") + chordLabelText(chordLabel(d, scaleType, ext7));
+                out += (d ? " " : "") + chordLabelText(chordLabel(d, scaleType, ext));
             return out;
         };
-        auto expect = [&](int scaleType, const char* name, const std::string& want, bool ext7 = false) {
-            const std::string got = row(scaleType, ext7);
+        auto expect = [&](int scaleType, const char* name, const std::string& want, Ext ext = Ext::Triad) {
+            const std::string got = row(scaleType, ext);
             check(got == want, std::string("chord labels, ") + name + ": " + got + (got == want ? "" : " (want " + want + ")"));
         };
         const std::string fl = "\xe2\x99\xad", sh = "\xe2\x99\xaf", dg = "\xc2\xb0";
@@ -6508,27 +6619,40 @@ int main(int argc, char** argv)
         // A heptatonic degree stacks its scale's 7th step above, a major
         // sixth on some degrees of the exotic ones: 6, as the strip names
         // it (Em6, B6sus2). Over a diminished triad the 9 is the °7.
-        expect(2,  "Minor, Ext 7", "i ii" + dg + " " + fl + "III iv v " + fl + "VI " + fl + "VII", true);
-        expect(3,  "Penta, Ext 7", "Ino7 II5 iii" + sh + "5 V5no7 vi", true);
-        expect(12, "Blues, Ext 7", "i " + fl + "iiino7 IV5 " + sh + "IV" + fl + "5 v" + sh + "5 " + fl + "VII5no7", true);
-        expect(15, "In-sen, Ext 7", "I5 " + fl + "II" + fl + "5 IV5no7 v" + dg + " " + fl + "viino7", true);
-        expect(18, "Ryukyu, Ext 7", "I iiino7 IV5 Vno5 VII" + fl + "5no3no7", true);
-        expect(5,  "Harm.Min, Ext 7", "i ii" + dg + " " + fl + "III+ iv V " + fl + "VI vii" + dg, true);
-        expect(20, "DblHarm, Ext 7", "I " + fl + "II iii6 iv V" + fl + "5 " + fl + "VI+ VII6sus2" + fl + "5", true);
-        expect(23, "Persian, Ext 7", "I" + fl + "5 " + fl + "II III6sus2 iv " + fl + "Vsus4 " + fl + "VI+ VII6sus2" + fl + "5", true);
-        expect(24, "HungMin, Ext 7", "i II" + fl + "5 " + fl + "III+ " + sh + "IV6sus2" + fl + "5 V " + fl + "VI vii6", true);
+        expect(2,  "Minor, Ext 7", "i ii" + dg + " " + fl + "III iv v " + fl + "VI " + fl + "VII", kExt7);
+        expect(3,  "Penta, Ext 7", "Ino7 II5 iii" + sh + "5 V5no7 vi", kExt7);
+        expect(12, "Blues, Ext 7", "i " + fl + "iiino7 IV5 " + sh + "IV" + fl + "5 v" + sh + "5 " + fl + "VII5no7", kExt7);
+        expect(15, "In-sen, Ext 7", "I5 " + fl + "II" + fl + "5 IV5no7 v" + dg + " " + fl + "viino7", kExt7);
+        expect(18, "Ryukyu, Ext 7", "I iiino7 IV5 Vno5 VII" + fl + "5no3,7", kExt7);
+        expect(5,  "Harm.Min, Ext 7", "i ii" + dg + " " + fl + "III+ iv V " + fl + "VI vii" + dg, kExt7);
+        expect(20, "DblHarm, Ext 7", "I " + fl + "II iii6 iv V" + fl + "5 " + fl + "VI+ VII6sus2" + fl + "5", kExt7);
+        expect(23, "Persian, Ext 7", "I" + fl + "5 " + fl + "II III6sus2 iv " + fl + "Vsus4 " + fl + "VI+ VII6sus2" + fl + "5", kExt7);
+        expect(24, "HungMin, Ext 7", "i II" + fl + "5 " + fl + "III+ " + sh + "IV6sus2" + fl + "5 V " + fl + "VI vii6", kExt7);
+
+        // Other sets: without the 3 or the 5 the label stays (the triad names
+        // the degree), 6, 9 and 11 mark what the scale lacks, together after
+        // one no.
+        expect(2,  "Minor, Ext 5", row(2, Ext::Triad), Ext::T5);
+        expect(26, "Pelog, Ext 5", row(26, Ext::Triad), Ext::T5);
+        expect(2,  "Minor, Ext 11", row(2, Ext::Triad), kExt11);
+        expect(3,  "Penta, Ext 6", "I II5no6 iii" + sh + "5no6 V5 vino6", kExt6);
+        expect(3,  "Penta, Ext 9", "Ino7 II5 iii" + sh + "5no9 V5no7 vino9", kExt9);
+        expect(3,  "Penta, Ext 11", "Ino7,11 II5 iii" + sh + "5no9 V5no7 vino9", kExt11);
+        expect(2,  "Minor, no tone", row(2, Ext::Triad), Ext::None);
+        expect(3,  "Penta, all", "Ino7,11 II5no6 iii" + sh + "5no6,9 V5no7 vino6,9", Ext::All);
+        expect(3,  "Penta, 6 and 9 alone", "I II5no6 iii" + sh + "5no6,9 V5 vino6,9", Ext::T6 | Ext::T9);
 
         // no7 after every triad name, the ones that end the name included:
         // no scale has a diminished or augmented degree without a seventh.
-        ChordLabel dimL; dimL.numeral = 7; dimL.third = 3; dimL.fifth = 6; dimL.ext7 = true;
-        ChordLabel augL; augL.numeral = 3; augL.third = 4; augL.fifth = 8; augL.ext7 = true;
+        ChordLabel dimL; dimL.numeral = 7; dimL.third = 3; dimL.fifth = 6; dimL.ext = kExt7;
+        ChordLabel augL; augL.numeral = 3; augL.third = 4; augL.fifth = 8; augL.ext = kExt7;
         check(chordLabelText(dimL) == "vii" + dg + "no7" && chordLabelText(augL) == "III+no7",
               "chord labels, no7 after a closed name: " + chordLabelText(dimL) + " " + chordLabelText(augL));
         // A sixth in the 7's place in chordNameText's order, also over the
         // triads no scale stacks one on: III+6 (C+6), V6no3 (C6no3; 5 names
         // an open fifth with nothing above it); over ° it is the °7.
         ChordLabel aug6 = augL; aug6.seventh = 9;
-        ChordLabel pow6; pow6.numeral = 5; pow6.fifth = 7; pow6.seventh = 9; pow6.ext7 = true;
+        ChordLabel pow6; pow6.numeral = 5; pow6.fifth = 7; pow6.seventh = 9; pow6.ext = kExt7;
         ChordLabel dim7 = dimL; dim7.seventh = 9;
         ChordLabel ext3; ext3.numeral = 3; ext3.third = 3; ext3.fifth = 7;
         check(chordLabelText(aug6) == "III+6" && chordLabelText(pow6) == "V6no3" && chordLabelText(dim7) == "vii" + dg
@@ -6537,7 +6661,7 @@ int main(int argc, char** argv)
                   + chordLabelText(pow6) + " " + chordLabelText(dim7) + " " + chordLabelText(ext3));
 
         // The label says what plays, read from what Stab sounds on the
-        // degree under Ext 7 (every scale, degree and key): no7 where the
+        // degree under 3 5 7 (every scale, degree and key): no7 where the
         // chord sounds nothing 9, 10 or 11 above its root, and there the
         // motif's 7 is the root's octave; 6 where it sounds a 9 over a triad
         // that is not diminished (a 3 and a 6 together), as the strip names
@@ -6553,7 +6677,7 @@ int main(int argc, char** argv)
                     Config c = base();
                     c.part = Part::Stab;
                     c.harm = Harm::Chords;
-                    c.ext7 = true;
+                    c.ext = kExt7;
                     c.scaleType = st;
                     c.scaleRoot = root;
                     c.chordDegrees = { d + 1, 0, 0, 0 };
@@ -6572,10 +6696,11 @@ int main(int argc, char** argv)
                     if (r.count == 0) { ++silent7; continue; }
                     const bool seventh = plays(10) || plays(11), sixth = plays(9) && !(plays(3) && plays(6));
                     const bool none = !seventh && !plays(9);
-                    const std::string t = chordLabelText(chordLabel(d, st, true));
-                    const bool saysNo7 = t.size() >= 3 && t.compare(t.size() - 3, 3, "no7") == 0;
+                    const std::string t = chordLabelText(chordLabel(d, st, kExt7));
+                    auto ends = [&t](const std::string& e) { return t.size() >= e.size() && t.compare(t.size() - e.size(), e.size(), e) == 0; };
+                    const bool saysNo7 = ends("no7") || ends(",7");
                     const bool says6 = t.find('6') != std::string::npos;
-                    const Chord ch = chordForDegree(d, st, root, true);
+                    const Chord ch = chordForDegree(d, st, root, kExt7);
                     ++seen7;
                     marked7 += saysNo7;
                     marked6 += says6;
@@ -6612,15 +6737,16 @@ int main(int argc, char** argv)
             c.harm = static_cast<Harm>(U(0, 2));
             c.scaleType = U(0, ScaleQuantizer::COUNT - 1);
             c.scaleRoot = U(0, 11);
-            c.ext7 = U(0, 1) != 0;
+            c.ext = extFor(U(0, 1), t);
             c.chordDegrees = { U(1, 7), U(0, 7), U(0, 7), U(0, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = spbs[U(0, 4)];
             c.pulses = U(1, c.stepsPerBar);
             c.rotation = U(0, c.stepsPerBar - 1);
             c.form = static_cast<Form>(U(0, 3));
             c.variation = 0.25f * static_cast<float>(U(0, 4));
             c.slide = 0.25f * static_cast<float>(U(0, 4));
-            c.layer = static_cast<Layer>(U(0, 3));
+            c.layer = static_cast<Layer>(U(0, 4));
             c.shuffle = 0.25f * static_cast<float>(U(0, 3));
             c.transpose = 12 * U(-2, 2);
             const Motif m = fitMotif(generateMotif(static_cast<std::uint32_t>(40000 + t), 0, c), c);
@@ -6696,21 +6822,22 @@ int main(int argc, char** argv)
         int named = 0, passing = 0, passingRoom = 0, passingFirst = 0, passingLater = 0, passingNoHead = 0;
         int reversals = 0, reversalsRelabelled = 0, repeatReversals = 0, off = 0;
         std::string why;
-        for (int t = 0; t < 20000; ++t)
+        for (int t = 0; t < 26000; ++t)
         {
             Config c = base();
             c.part = static_cast<Part>(U(0, 2));
             c.harm = static_cast<Harm>(U(0, 2));
             c.scaleType = U(0, ScaleQuantizer::COUNT - 1);
             c.scaleRoot = U(0, 11);
-            c.ext7 = U(0, 1) != 0;
+            c.ext = extFor(U(0, 1), t);
             c.chordDegrees = { U(1, 7), U(0, 7), U(0, 7), U(0, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = spbs[U(0, 3)];
             c.pulses = U(1, c.stepsPerBar);
             c.rotation = U(0, c.stepsPerBar - 1);
             c.form = static_cast<Form>(U(0, 3));
             c.variation = 0.0f;
-            c.layer = static_cast<Layer>(U(0, 3));
+            c.layer = static_cast<Layer>(U(0, 4));
             c.shuffle = 0.25f * static_cast<float>(U(0, 3));
             c.transpose = 0;
             Motif drawn;
@@ -6894,8 +7021,9 @@ int main(int argc, char** argv)
             c.harm = U(0, 3) == 0 ? Harm::Pedal : Harm::Chords;
             c.scaleType = U(0, ScaleQuantizer::COUNT - 1);
             c.scaleRoot = U(0, 11);
-            c.ext7 = U(0, 1) != 0;
+            c.ext = extFor(U(0, 1), t);
             c.chordDegrees = { U(1, 7), U(0, 7), U(0, 7), U(0, 7) };
+            c.chordDegreesB = someB();
             c.chordRateBars = rates[U(0, 2)];
             c.phraseBars = 4 << U(0, 2);
             c.form = static_cast<Form>(U(0, 3));
@@ -7119,15 +7247,16 @@ int main(int argc, char** argv)
             c.harm = static_cast<Harm>(U(0, 2));
             c.scaleType = U(0, ScaleQuantizer::COUNT - 1);
             c.scaleRoot = U(0, 11);
-            c.ext7 = U(0, 1) != 0;
+            c.ext = extFor(U(0, 1), t);
             c.chordDegrees = { U(1, 7), U(0, 7), U(0, 7), U(0, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = spbs[U(0, 2)];
             c.pulses = U(1, c.stepsPerBar);
             c.rotation = U(0, c.stepsPerBar - 1);
             c.phraseBars = 4 << U(0, 2);
             c.form = static_cast<Form>(U(0, 3));
             c.variation = 0.2f * static_cast<float>(U(3, 5));
-            c.layer = static_cast<Layer>(U(0, 3));
+            c.layer = static_cast<Layer>(U(0, 4));
             c.shuffle = U(0, 1) ? 0.0f : 0.25f * static_cast<float>(U(1, 3));
             c.transpose = 0;
             Motif drawn;
@@ -7499,6 +7628,7 @@ int main(int argc, char** argv)
             c.part = static_cast<Part>(U(0, 3));
             c.harm = U(0, 1) ? Harm::Chords : Harm::Pedal;
             c.chordDegrees = { U(1, 7), U(1, 7), U(1, 7), U(1, 7) };
+            c.chordDegreesB = someB();
             c.stepsPerBar = spbs[U(0, 3)];
             c.pulses = U(1, c.stepsPerBar);
             c.rotation = U(0, c.stepsPerBar - 1);
@@ -7506,7 +7636,7 @@ int main(int argc, char** argv)
             c.phraseBars = 8;
             c.form = static_cast<Form>(U(0, 3));
             c.variation = 0.8f;
-            c.layer = static_cast<Layer>(U(0, 3));
+            c.layer = static_cast<Layer>(U(0, 4));
             c.shuffle = U(0, 1) ? 0.0f : 0.25f * static_cast<float>(U(1, 3));
             c.gate = 0.1f * static_cast<float>(U(1, 10));
             const Motif m = fitMotif(generateMotif(static_cast<std::uint32_t>(44000 + t), 0, c), c);
@@ -7583,6 +7713,461 @@ int main(int argc, char** argv)
                               + " off)" + why);
         check(offLen == 0, "each hit sounds Gate of its own sub-step, and that is its own length (" + std::to_string(offLen)
                                + " off)" + why);
+    }
+
+    std::printf("\n== 45. Evolve goes on from the line that plays\n");
+    {
+        // §3.8. Every phrase plays the line of the phrase before, evolved once
+        // by the Evolve it latched: whatever way the control went, 0 holds the
+        // line as it is, and no value brings the stored motif back. The oracle
+        // is that recurrence; the sequencer's line in a phrase is what Keep
+        // stores there.
+        std::mt19937 rng(45);
+        auto U = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+        const double dq = kBlock * kBpm / (60.0 * kSr);
+        auto sameLine = [](const MotifBody& a, const MotifBody& b) {
+            if (a.len != b.len || a.stepsPerBar != b.stepsPerBar || a.pulses != b.pulses || a.seed != b.seed) return false;
+            for (int s = 0; s < a.numSteps(); ++s)
+            {
+                const Slot& x = a.slots[static_cast<size_t>(s)];
+                const Slot& y = b.slots[static_cast<size_t>(s)];
+                if (x.fn != y.fn || x.member != y.member || x.octave != y.octave) return false;
+            }
+            return true;
+        };
+        auto changedSteps = [](const MotifBody& a, const MotifBody& b) {
+            int n = 0;
+            for (int s = 0; s < a.numSteps(); ++s)
+            {
+                const Slot& x = a.slots[static_cast<size_t>(s)];
+                const Slot& y = b.slots[static_cast<size_t>(s)];
+                n += x.fn != y.fn || x.member != y.member || x.octave != y.octave;
+            }
+            return n;
+        };
+        auto draw = [&]() {
+            Config c = base();
+            c.part = static_cast<Part>(U(0, 2));   // Bass, Riff, Lead
+            c.phraseBars = 4;
+            c.stepsPerBar = 16;
+            c.len = U(1, 2);
+            c.pulses = U(1, 16 * c.len);
+            c.rotation = U(0, 7);
+            return c;
+        };
+        // One pass over the host positions [from, to) of each span, `at` before
+        // every block; then what Keep stores.
+        using Span = std::pair<double, double>;
+        auto lineAfter = [&](T5ynthPhraseSequencer& s, const std::vector<Span>& spans,
+                             const std::function<void(int, double)>& at) {
+            std::vector<VoiceEvent> out;
+            out.reserve(2048);
+            for (int i = 0; i < static_cast<int>(spans.size()); ++i)
+                for (double q = spans[static_cast<size_t>(i)].first; q < spans[static_cast<size_t>(i)].second; q += dq)
+                {
+                    at(i, q);
+                    out.clear();
+                    s.processBlock(kBlock, kBpm, true, q, out);
+                }
+            s.keep();
+            return s.getStoredMotif();
+        };
+        auto fresh = [&](T5ynthPhraseSequencer& s, const Config& c, const Motif& m) {
+            s.prepare(kSr);
+            s.setConfig(c);
+            s.setStoredMotif(m);
+            s.start();
+        };
+
+        constexpr int kPhrases = 8;
+        const double P = 4 * B;
+        int lines = 0, off = 0, held = 0, turnedUp = 0, awayFromStored = 0, storedOff = 0, originOff = 0;
+        std::string why;
+        for (int t = 0; t < 150; ++t)
+        {
+            Config c = draw();
+            static const float kValues[] = { 0.0f, 0.0f, 0.1f, 0.25f, 0.4f, 0.5f, 0.8f, 1.0f };
+            std::array<float, kPhrases> evolve {};
+            for (auto& e : evolve) e = kValues[U(0, 7)];
+            std::array<double, kPhrases> turnAt {};
+            for (int p = 1; p < kPhrases; ++p) turnAt[static_cast<size_t>(p)] = P * (p - 1) + 0.25 * U(0, 63);
+            c.evolve = evolve[0];
+            // A third heard first where it starts, a third with an origin
+            // further on: turning Evolve counts from the line playing there too.
+            const int origin = t % 3 == 0 ? kOriginAtNextEntry : t % 3 == 1 ? 0 : 5;
+            const Motif m = generateMotif(static_cast<std::uint32_t>(45000 + t), origin, c);
+            auto turn = [&](T5ynthPhraseSequencer& s) {
+                return [&](int, double q) {
+                    Config n = c;
+                    for (int p = 1; p < kPhrases; ++p)
+                        if (q >= turnAt[static_cast<size_t>(p)]) n.evolve = evolve[static_cast<size_t>(p)];
+                    s.setConfig(n);
+                };
+            };
+            Motif line = fitMotif(m, c);
+            int from = origin == 5 ? 5 : 0;
+            for (int p = 0; p < kPhrases; ++p)
+            {
+                if (p > 0)
+                {
+                    const Motif was = line;
+                    Config n = c;
+                    n.evolve = evolve[static_cast<size_t>(p)];
+                    if (n.evolve != evolve[static_cast<size_t>(p - 1)]) from = p - 1;
+                    if (p > from) evolveOnce(line, n, p);
+                    held += n.evolve == 0.0f && evolve[static_cast<size_t>(p - 1)] > 0.0f && !sameLine(was, fitMotif(m, c));
+                    turnedUp += n.evolve > evolve[static_cast<size_t>(p - 1)] && !sameLine(was, fitMotif(m, c));
+                }
+                T5ynthPhraseSequencer s;
+                fresh(s, c, m);
+                // What is stored stays, its origin too, until Keep.
+                Motif before;
+                const auto turned = turn(s);
+                const Motif kept = lineAfter(s, { { 0.0, P * p + 0.25 * U(4, 60) } }, [&](int i, double q) {
+                    turned(i, q);
+                    before = s.getStoredMotif();
+                });
+                ++lines;
+                awayFromStored += !sameLine(line, fitMotif(m, c));
+                storedOff += !sameLine(before, m) || before.origin != (origin == 5 ? 5 : 0);
+                if (!sameLine(kept, line) && off++ < 3)
+                    why += " | t " + std::to_string(t) + " phrase " + std::to_string(p) + ": "
+                           + std::to_string(changedSteps(kept, line)) + " steps differ";
+                originOff += kept.origin != (p >= from ? p : from);
+            }
+        }
+        check(held > 50 && turnedUp > 100 && awayFromStored > 400,
+              "coverage: " + std::to_string(lines) + " phrases, " + std::to_string(awayFromStored)
+                  + " away from the stored motif, Evolve turned to 0 there " + std::to_string(held) + " times and up "
+                  + std::to_string(turnedUp) + " times");
+        check(off == 0, "every phrase plays the line before it, evolved by the Evolve it latched ("
+                            + std::to_string(off) + " off)" + why);
+        check(storedOff == 0, "the stored motif stays as it is until Keep (" + std::to_string(storedOff) + " off)");
+        check(originOff == 0, "Keep anchors the line in the phrase it was heard in (" + std::to_string(originOff) + " off)");
+
+        // The rhythm changes after a turn: the line it was turned on is fitted
+        // to it, and back again it is the line as if it had never changed.
+        // Stop, another motif, and a part switched off while the transport
+        // goes on (pause) in between.
+        int refits = 0, refitOff = 0, backOff = 0, stopOff = 0, diceOff = 0, undoOff = 0, pauseOff = 0;
+        for (int t = 0; t < 120; ++t)
+        {
+            Config c = draw();
+            c.evolve = 1.0f;
+            const Motif m = generateMotif(static_cast<std::uint32_t>(46000 + t), 0, c);
+            Config turned = c;
+            turned.evolve = U(0, 1) ? 0.0f : 0.5f;
+            Config other = turned;
+            while (other.pulses == turned.pulses) other.pulses = U(1, 16 * c.len);
+            Motif at2 = evolvedMotif(fitMotif(m, c), c, 2);   // turned in phrase 2
+            at2.origin = 2;
+            at2.leadInKept = false;
+            auto run = [&](double untilQ, const std::function<void(T5ynthPhraseSequencer&, double)>& act) {
+                T5ynthPhraseSequencer s;
+                fresh(s, c, m);
+                return lineAfter(s, { { 0.0, untilQ } }, [&](int, double q) {
+                    if (q < 2 * P + 1.0) return;
+                    if (q < 2 * P + 2.0) s.setConfig(turned);
+                    else act(s, q);
+                });
+            };
+            const double end = 6 * P + 5.0;
+            ++refits;
+            const Motif there = run(end, [&](T5ynthPhraseSequencer& s, double q) { if (q >= 4 * P + 1.0) s.setConfig(other); });
+            refitOff += !sameLine(there, evolvedMotif(fitMotif(at2, other), other, 6));
+            const Motif back = run(end, [&](T5ynthPhraseSequencer& s, double q) {
+                s.setConfig(q >= 4 * P + 1.0 && q < 5 * P + 3.0 ? other : turned);
+            });
+            backOff += !sameLine(back, evolvedMotif(at2, turned, 6));
+            auto once = [](double when, std::function<void(T5ynthPhraseSequencer&)> what) {
+                auto done = std::make_shared<bool>(false);
+                return [when, what, done](T5ynthPhraseSequencer& s, double q) {
+                    if (!*done && q >= when) { what(s); *done = true; }
+                };
+            };
+            const Motif stopped = run(end, once(4 * P + 1.0, [](T5ynthPhraseSequencer& s) { s.stop(); s.start(); }));
+            stopOff += !sameLine(stopped, evolvedMotif(fitMotif(m, turned), turned, 6));
+            const Motif diced = run(end, once(4 * P + 1.0, [&](T5ynthPhraseSequencer& s) { s.dice(turned, 99); }));
+            diceOff += !sameLine(diced, evolvedMotif(generateMotif(99, 4, turned), turned, 6));
+            const Motif undone = run(end, once(4 * P + 1.0, [&](T5ynthPhraseSequencer& s) { s.dice(turned, 99); s.undo(); }));
+            undoOff += !sameLine(undone, evolvedMotif(fitMotif(m, turned), turned, 6));
+            auto off1 = once(4 * P + 1.0, [](T5ynthPhraseSequencer& s) { s.pause(); });
+            auto on1 = once(5 * P + 3.0, [](T5ynthPhraseSequencer& s) { s.start(); });
+            const Motif paused = run(end, [&](T5ynthPhraseSequencer& s, double q) { off1(s, q); on1(s, q); });
+            pauseOff += !sameLine(paused, evolvedMotif(at2, turned, 6));
+        }
+        check(refitOff == 0, "Pulses changed after the turn: the line it was turned on, fitted (" + std::to_string(refitOff)
+                                 + " of " + std::to_string(refits) + " off)");
+        check(backOff == 0, "Pulses changed and back: as without the change (" + std::to_string(backOff) + " off)");
+        check(stopOff == 0, "Stop and Start: the stored motif again (" + std::to_string(stopOff) + " off)");
+        check(diceOff == 0, "Dice: the diced motif (" + std::to_string(diceOff) + " off)");
+        check(undoOff == 0, "Undo: the motif stored before (" + std::to_string(undoOff) + " off)");
+        check(pauseOff == 0, "the part off and on while the transport runs: as without that (" + std::to_string(pauseOff) + " off)");
+
+        // A host's cycle over phrases 0 to `last`, Evolve turned in phrase `at`
+        // of the first pass. Every further pass plays the line it was turned
+        // on in phrase 0 and evolves it from there, whether the jump back
+        // latches the new value, the phrase after `at` does, or the first
+        // samples of the one after `last`, which a block across the cycle's
+        // end reaches into.
+        int cycleOff = 0, cycleMoves = 0;
+        for (int t = 0; t < 120; ++t)
+        {
+            Config c = draw();
+            c.evolve = t % 2 ? 0.5f : 0.0f;
+            const Motif m = generateMotif(static_cast<std::uint32_t>(47000 + t), 0, c);
+            Config turned = c;
+            turned.evolve = 1.0f;
+            const int last = U(1, 3), turnedIn = U(0, 1) ? last : U(0, last);
+            const double end = (last + 1) * P + (t % 3 - 1) * 0.5 * dq;   // a block short of it, on it, across it
+            Motif from = evolvedMotif(fitMotif(m, c), c, turnedIn);
+            from.origin = 0;
+            for (int passes : { 2, 3 })
+                for (int p = 0; p <= last; ++p)
+                {
+                    T5ynthPhraseSequencer s;
+                    fresh(s, c, m);
+                    std::vector<Span> spans(static_cast<size_t>(passes), Span { 0.0, end });
+                    spans.back().second = P * p + 5.0;
+                    const Motif kept = lineAfter(s, spans, [&](int i, double q) {
+                        if (i > 0 || q >= P * turnedIn + 3.0) s.setConfig(turned);
+                    });
+                    const Motif want = evolvedMotif(from, turned, p);
+                    cycleOff += !sameLine(kept, want) || kept.origin != p;
+                    cycleMoves += p > 0 && !sameLine(want, from);
+                }
+        }
+        check(cycleMoves > 300 && cycleOff == 0,
+              "a host's cycle: Evolve turned in it evolves the line it was turned on, every pass alike ("
+                  + std::to_string(cycleOff) + " off, " + std::to_string(cycleMoves) + " lines move)");
+
+        // A part switched off and on again plays the line of one that was never
+        // off, whatever happened meanwhile: Evolve turned (also in the very
+        // block it comes back in), Pulses or Bars changed, the host's position
+        // jumped back, another motif stored that has its origin (Undo, a
+        // load). Every fourth is off from the start of the playback.
+        int away = 0, awayOff = 0, awayMoved = 0, awayTurns = 0, awayJumps = 0, awayStores = 0;
+        std::string awayWhy;
+        for (int t = 0; t < 400; ++t)
+        {
+            Config c = draw();
+            c.evolve = 0.25f * static_cast<float>(U(0, 4));
+            const Motif m = generateMotif(static_cast<std::uint32_t>(48000 + t), 0, c);
+            // Block numbers over the whole run, so both runs act alike.
+            const int perPhrase = 750, total = 14 * perPhrase;
+            const int offAt = t % 4 == 0 ? 0 : U(perPhrase / 2, 5 * perPhrase), onAt = U(offAt + 1, 12 * perPhrase);
+            const int storeAt = U(0, 3) == 0 ? U(offAt, onAt) : -1;
+            awayStores += storeAt >= 0;
+            const Motif other = generateMotif(static_cast<std::uint32_t>(48500 + t), U(0, 6), c);
+            const int jumpAt = U(0, 1) ? U(offAt, onAt) : -1;
+            const double back = U(0, 8) * P;
+            std::map<int, Config> changes;
+            Config now = c;
+            for (int i = U(1, 4); i > 0; --i) changes[U(0, 3) == 0 ? onAt : U(perPhrase, total - 1)] = c;
+            for (auto& [at, cc] : changes)
+            {
+                const int kind = U(0, 5);
+                if (kind == 0) now.pulses = U(1, 16 * c.len);
+                else if (kind == 1) now.phraseBars = U(0, 1) ? 8 : 4;
+                else
+                {
+                    const float was = now.evolve;
+                    while (now.evolve == was) now.evolve = 0.25f * static_cast<float>(U(0, 4));
+                    awayTurns += at >= offAt && at <= onAt;
+                }
+                cc = now;
+            }
+            auto run = [&](bool leaves) {
+                T5ynthPhraseSequencer s;
+                if (leaves && offAt == 0)
+                {
+                    s.prepare(kSr);
+                    s.setConfig(c);
+                    s.setStoredMotif(m);
+                    s.newPlayback(true);
+                }
+                else fresh(s, c, m);
+                std::vector<VoiceEvent> out;
+                out.reserve(2048);
+                double shift = 0.0;
+                for (int b = 0; b < total; ++b)
+                {
+                    if (auto it = changes.find(b); it != changes.end()) s.setConfig(it->second);
+                    if (b == jumpAt) shift = std::min(0.0, back - b * dq);
+                    if (b == storeAt) s.setStoredMotif(other);
+                    if (leaves && b == offAt && b > 0) { s.allNotesOff(out); s.pause(); }
+                    if (leaves && b == onAt) s.start();
+                    out.clear();
+                    s.processBlock(kBlock, kBpm, true, b * dq + shift, out);
+                }
+                s.keep();
+                return s.getStoredMotif();
+            };
+            const Motif left = run(true), stayed = run(false);
+            ++away;
+            awayJumps += jumpAt >= 0;
+            awayMoved += !sameLine(stayed, fitMotif(storeAt >= 0 ? other : m, now));
+            if ((!sameLine(left, stayed) || left.origin != stayed.origin || left.leadInKept != stayed.leadInKept
+                 || !sameLine(left.leadIn, stayed.leadIn))
+                && awayOff++ < 3)
+                awayWhy += " | t " + std::to_string(t) + " off " + std::to_string(offAt) + " on " + std::to_string(onAt)
+                           + " jump " + std::to_string(jumpAt);
+        }
+        check(awayMoved > 250 && awayTurns > 150 && awayJumps > 150 && awayStores > 60 && awayOff == 0,
+              "a part off and on again plays the line of one never off (" + std::to_string(awayOff) + " of "
+                  + std::to_string(away) + " off; " + std::to_string(awayTurns) + " turns and " + std::to_string(awayJumps)
+                  + " jumps while it was off, " + std::to_string(awayStores) + " motifs stored)" + awayWhy);
+
+        // A motif loaded while playing, with an Evolve of its own: its own
+        // line from there on, also when the block that takes the motif still
+        // has the Evolve before it.
+        int loadOff = 0, loadMoves = 0;
+        for (int t = 0; t < 200; ++t)
+        {
+            Config c = draw(), l = draw();
+            l.phraseBars = c.phraseBars = 4;
+            c.evolve = t % 3 == 0 ? 0.0f : 1.0f;
+            l.evolve = t % 3 == 0 ? 1.0f : t % 3 == 1 ? 0.0f : 0.25f;
+            const Motif m = generateMotif(static_cast<std::uint32_t>(47000 + t), 0, c);
+            const Motif loaded = generateMotif(static_cast<std::uint32_t>(47500 + t), 0, l);
+            const bool late = t % 2 != 0;
+            const int at = 750 * U(4, 7) + U(1, 748);
+            T5ynthPhraseSequencer s;
+            fresh(s, c, m);
+            std::vector<VoiceEvent> out;
+            out.reserve(2048);
+            for (int b = 0; b < 750 * 10 + 100; ++b)
+            {
+                if (b == at) s.setStoredMotif(loaded);
+                if (b == at + (late ? 1 : 0)) s.setConfig(l);
+                out.clear();
+                s.processBlock(kBlock, kBpm, false, 0.0, out);
+            }
+            s.keep();
+            const Motif want = evolvedMotif(fitMotif(loaded, l), l, 10);
+            loadOff += !sameLine(s.getStoredMotif(), want);
+            loadMoves += !sameLine(want, fitMotif(loaded, l));
+        }
+        check(loadMoves > 80 && loadOff == 0,
+              "a motif loaded while playing, with its own Evolve: its own line (" + std::to_string(loadOff) + " off)");
+
+        // Keep in the very phrase Evolve was turned in, which still plays with
+        // the value before, also before the stored motif's origin: playback
+        // goes on as without the Keep.
+        int keepTurnOff = 0, keepTurnMoves = 0;
+        for (int t = 0; t < 200; ++t)
+        {
+            Config c = draw(), turned = c;
+            turned.phraseBars = c.phraseBars = 4;
+            c.evolve = 0.25f * static_cast<float>(U(0, 4));
+            turned.evolve = c.evolve < 0.5f ? 1.0f : 0.25f;
+            const Motif m = generateMotif(static_cast<std::uint32_t>(46000 + t), t % 2 ? 6 : 0, c);
+            const int turnAt = 750 * U(1, 4) + U(1, 700), keepAt = turnAt + U(1, 40);
+            auto run = [&](bool keeps) {
+                T5ynthPhraseSequencer s;
+                fresh(s, c, m);
+                std::vector<VoiceEvent> out;
+                out.reserve(2048);
+                for (int b = 0; b < 750 * 8 + 100; ++b)
+                {
+                    if (b == turnAt) s.setConfig(turned);
+                    if (keeps && b == keepAt) s.keep();
+                    out.clear();
+                    s.processBlock(kBlock, kBpm, false, 0.0, out);
+                }
+                s.keep();
+                return s.getStoredMotif();
+            };
+            const Motif with = run(true), without = run(false);
+            keepTurnOff += !sameLine(with, without) || with.origin != without.origin;
+            keepTurnMoves += !sameLine(without, fitMotif(m, c));
+        }
+        check(keepTurnMoves > 150 && keepTurnOff == 0,
+              "Keep in the phrase Evolve is turned in: the line goes on as without it (" + std::to_string(keepTurnOff)
+                  + " off)");
+
+        // A new meter numbers the phrases anew, as a new phrase length does:
+        // evolution goes on with the first phrase that starts where the one
+        // after the turn did, or later. The device starting anew (prepare)
+        // while the own transport runs changes nothing.
+        int meterOff = 0, prepareOff = 0;
+        for (int t = 0; t < 120; ++t)
+        {
+            Config c = draw();
+            c.evolve = 1.0f;
+            const Motif m = generateMotif(static_cast<std::uint32_t>(49000 + t), 0, c);
+            Config turned = c;
+            turned.evolve = t % 2 ? 0.5f : 0.0f;
+            static const int kMeters[][2] = { { 3, 4 }, { 2, 4 }, { 6, 4 }, { 7, 8 } };
+            const int num = kMeters[t % 4][0], den = kMeters[t % 4][1];
+            Motif from = evolvedMotif(fitMotif(m, c), c, 2);
+            from.origin = static_cast<int>(std::ceil(3 * P / (16.0 * num / den))) - 1;
+            T5ynthPhraseSequencer s;
+            fresh(s, c, m);
+            bool done = false;
+            const double end = 6 * P + 5.0;
+            const Motif kept = lineAfter(s, { { 0.0, end } }, [&](int, double q) {
+                if (q >= 2 * P + 1.0) s.setConfig(turned);
+                if (!done && q >= 4 * P + 1.0) { s.setTimeSignature(num, den); done = true; }
+            });
+            const int p = static_cast<int>(std::floor((end - 1.0e-6) / (16.0 * num / den)));
+            meterOff += !sameLine(kept, evolvedMotif(from, turned, p));
+
+            T5ynthPhraseSequencer o;
+            fresh(o, c, m);
+            std::vector<VoiceEvent> out;
+            out.reserve(2048);
+            for (int b = 0; b < 6 * 750 + 100; ++b)
+            {
+                if (b == 1600) o.setConfig(turned);           // phrase 2, latched by phrase 3
+                if (b == 1700 || b == 3100) o.prepare(kSr);   // before and after it
+                if (b == 3200) { Config r = turned; r.rotation = c.rotation + 1; o.setConfig(r); o.setConfig(turned); }
+                out.clear();
+                o.processBlock(kBlock, kBpm, false, 0.0, out);
+            }
+            o.keep();
+            Motif at2 = from;
+            at2.origin = 2;
+            prepareOff += !sameLine(o.getStoredMotif(), evolvedMotif(at2, turned, 6));
+        }
+        check(meterOff == 0, "a new meter: the line evolves on from where it did (" + std::to_string(meterOff) + " off)");
+        check(prepareOff == 0, "prepared again while playing: the line goes on (" + std::to_string(prepareOff) + " off)");
+
+        // The control over its travel. At 1 a quarter of the pulses change, at
+        // least one; below that in proportion, the part under one step as the
+        // chance of it. A step drawn twice, or drawn anew as it was, changes
+        // less: the counts are upper bounds, and near them.
+        std::string shares;
+        bool shareOk = true;
+        for (int pulses : { 1, 4, 16 })
+            for (float e : { 0.1f, 0.25f, 0.5f, 0.75f, 1.0f })
+            {
+                int phrases = 0, moved = 0, most = 0;
+                for (std::uint32_t seed = 1; seed <= 400; ++seed)
+                {
+                    Config c = base();
+                    c.part = seed % 2 ? Part::Riff : Part::Lead;
+                    c.stepsPerBar = 16;
+                    c.pulses = pulses;
+                    c.evolve = e;
+                    Motif line = generateMotif(seed, 0, c);
+                    for (int p = 1; p <= 8; ++p)
+                    {
+                        const Motif was = line;
+                        evolveOnce(line, c, p);
+                        const int n = changedSteps(was, line);
+                        ++phrases;
+                        moved += n;
+                        most = std::max(most, n);
+                    }
+                }
+                const double want = e * std::max(1.0, pulses / 4.0), got = static_cast<double>(moved) / phrases;
+                shareOk = shareOk && got <= want + 0.03 && got >= 0.6 * want && most <= static_cast<int>(std::ceil(want - 1.0e-6));
+                char b[64];
+                std::snprintf(b, sizeof b, " %d@%.2f:%.2f/%.2f", pulses, static_cast<double>(e), got, want);
+                shares += b;
+            }
+        check(shareOk, "steps changed per phrase, pulses@Evolve:got/bound" + shares);
     }
 
     std::printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASS" : "FAILURES", failures, failures == 1 ? "" : "s");

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <thread>
 
@@ -11,13 +12,21 @@ namespace
 {
 constexpr double kEpsQ = 1.0e-9;
 
+std::uint32_t floatBits(float f)
+{
+    std::uint32_t w = 0;
+    static_assert(sizeof w == sizeof f);
+    std::memcpy(&w, &f, sizeof w);
+    return w;
+}
+
 std::uint32_t packSlot(const Slot& s)
 {
     return static_cast<std::uint32_t>(s.fn)
-         | (static_cast<std::uint32_t>(s.member & 3u) << 4)
-         | (static_cast<std::uint32_t>(std::clamp(static_cast<int>(s.octave), -2, 5) + 2) << 6)
-         | (s.accent ? 1u << 9 : 0u)
-         | (s.slide  ? 1u << 10 : 0u);
+         | (static_cast<std::uint32_t>(s.member & 7u) << 4)
+         | (static_cast<std::uint32_t>(std::clamp(static_cast<int>(s.octave), -2, 5) + 2) << 7)
+         | (s.accent ? 1u << 10 : 0u)
+         | (s.slide  ? 1u << 11 : 0u);
 }
 
 Slot unpackSlot(std::uint32_t w)
@@ -25,17 +34,17 @@ Slot unpackSlot(std::uint32_t w)
     Slot s;
     const std::uint32_t fn = w & 15u;
     s.fn = fn < static_cast<std::uint32_t>(Fn::Count) ? static_cast<Fn>(fn) : Fn::Rest;
-    s.member = static_cast<std::uint8_t>((w >> 4) & 3u);
-    s.octave = static_cast<std::int8_t>(static_cast<int>((w >> 6) & 7u) - 2);
-    s.accent = ((w >> 9) & 1u) != 0;
-    s.slide  = ((w >> 10) & 1u) != 0;
+    s.member = static_cast<std::uint8_t>(std::min<std::uint32_t>((w >> 4) & 7u, kMaxVoices - 1));
+    s.octave = static_cast<std::int8_t>(static_cast<int>((w >> 7) & 7u) - 2);
+    s.accent = ((w >> 10) & 1u) != 0;
+    s.slide  = ((w >> 11) & 1u) != 0;
     return s;
 }
 
 // A view step in one word: note + 1 (bits 0-7), fn (8-11), head, accent,
-// slide (12-14), tone (15-17), octave + 4 (18-20), label (21-24).
-static_assert(static_cast<int>(Fn::Count) <= 16 && static_cast<int>(Tone::Count) <= 8
-                  && static_cast<int>(ToneLabel::Count) <= 16,
+// slide (12-14), tone (15-18), octave + 4 (19-21), label (22-26).
+static_assert(static_cast<int>(Fn::Count) <= 16 && static_cast<int>(Tone::Count) <= 16
+                  && static_cast<int>(ToneLabel::Count) <= 32,
               "a view step's fields fit their bits");
 
 std::uint32_t packView(const StepView& v)
@@ -46,14 +55,17 @@ std::uint32_t packView(const StepView& v)
          | (v.accent ? 1u << 13 : 0u)
          | (v.slide  ? 1u << 14 : 0u)
          | (static_cast<std::uint32_t>(v.tone) << 15)
-         | (static_cast<std::uint32_t>(std::clamp(v.octave, -4, 3) + 4) << 18)
-         | (static_cast<std::uint32_t>(v.label) << 21);
+         | (static_cast<std::uint32_t>(std::clamp(v.octave, -4, 3) + 4) << 19)
+         | (static_cast<std::uint32_t>(v.label) << 22);
 }
 
 std::uint32_t packChord(const Chord& c)
 {
-    auto iv = [&](int m) { return static_cast<std::uint32_t>(c.iv[static_cast<size_t>(m)] + 1) & 31u; };
-    return (static_cast<std::uint32_t>(c.rootPc) & 15u) | (iv(1) << 4) | (iv(2) << 9) | (iv(3) << 14);
+    auto iv = [&](int m) { return static_cast<std::uint32_t>(c.iv[static_cast<size_t>(m)] + 1) & 15u; };   // -1..11
+    static_assert(4 + 4 * (kMaxVoices - 1) <= 32, "root and members fit one word");
+    std::uint32_t w = static_cast<std::uint32_t>(c.rootPc) & 15u;
+    for (int m = 1; m < kMaxVoices; ++m) w |= iv(m) << (4 + 4 * (m - 1));
+    return w;
 }
 
 /** The time signature the sequencer runs in: numerator 1..32, a denominator
@@ -94,6 +106,13 @@ void T5ynthPhraseSequencer::setConfig(const Config& c)
     // Evolve is latched at phrase entry (§3.8): turning it changes the next
     // phrase, not the bar that is playing (processBlock re-renders the bar
     // for the line into the next phrase).
+    if (motifTaken && c.evolve != lineEvolve)
+    {
+        // Loaded with the motif the last block took, but read only now.
+        lineEvolve = c.evolve;
+        if (running) latchedEvolve = c.evolve;
+        motifDirty = renderDirty = true;
+    }
     Config a = cfg, b = c;
     a.evolve = b.evolve = 0.0f;
     if (a != b)
@@ -112,8 +131,9 @@ void T5ynthPhraseSequencer::setTimeSignature(int numerator, int denominator)
     tsNum = num;
     tsDen = den;
     barLenQ = 4.0 * num / den;
-    positioned = false;   // the bar grid moved: re-enter at the next block
+    positioned = tracked = false;   // the bar grid moved: re-enter at the next block
     renderDirty = true;   // stopped: the bar the view shows has another length
+    motifDirty = true;    // the phrases have another length: turnedOrigin
 }
 
 Config T5ynthPhraseSequencer::latchedConfig() const
@@ -162,7 +182,7 @@ void T5ynthPhraseSequencer::clearKeys()
 Chord T5ynthPhraseSequencer::currentKeysChord() const
 {
     // Nothing played yet: the tonic chord until the first chord arrives.
-    return keysEverSet ? keysChord : chordForDegree(0, cfg.scaleType, cfg.scaleRoot, cfg.ext7);
+    return keysEverSet ? keysChord : tonicChord(cfg);
 }
 
 // ─── Audio thread: transport ───────────────────────────────────────────────
@@ -170,13 +190,29 @@ Chord T5ynthPhraseSequencer::currentKeysChord() const
 void T5ynthPhraseSequencer::start(double atQ)
 {
     if (running) return;
-    running = true;
+    running = rolling = true;
     posQ = atQ;
     positioned = false;
     evoValid = false;
 }
 
 void T5ynthPhraseSequencer::stop()
+{
+    pause();
+    newPlayback(false);
+}
+
+void T5ynthPhraseSequencer::newPlayback(bool runs, double atQ)
+{
+    rolling = runs;
+    if (!running) posQ = atQ;
+    following = tracked = positioned = false;
+    if (!turned) return;
+    turned = false;
+    motifDirty = renderDirty = true;   // play and view from the stored motif
+}
+
+void T5ynthPhraseSequencer::pause()
 {
     running = false;
     positioned = false;
@@ -388,29 +424,114 @@ void T5ynthPhraseSequencer::endPendingByNextOnset(int fromIndex)
 
 // ─── Evolution cache ───────────────────────────────────────────────────────
 
+int T5ynthPhraseSequencer::turnedOrigin() const
+{
+    const double phraseQ = phraseBarsOf(cfg) * barLenQ;
+    if (phraseQ == turnedPhraseQ) return turnedFrom.origin;
+    // Another phrase length, in bars or by the bars' length, numbers the
+    // phrases anew: evolution goes on with the first one that starts where the
+    // phrase after the origin did, or later.
+    return static_cast<int>(std::ceil((turnedFrom.origin + 1) * turnedPhraseQ / phraseQ)) - 1;
+}
+
+void T5ynthPhraseSequencer::follow(int newBar)
+{
+    const int N = phraseBarsOf(cfg);
+    const int p = floorDiv(newBar, N);
+    const int was = static_cast<int>(std::floor(lineQ / (N * barLenQ)));
+    const bool entered = !following || !tracked || p != was;
+    if (following && entered)
+    {
+        bool from = false;
+        if (cfg.evolve != lineEvolve)
+        {
+            // The line that played goes on by the new value: it is the
+            // starting point in its phrase, or after a locate, which latches
+            // too, in the one playback lands in.
+            Motif before;
+            lineOf(was, lineEvolve, turnedFrom, before);
+            turnedFrom.origin = tracked ? was : p;
+            turnedFrom.leadInKept = true;
+            turnedFrom.leadIn = before;
+            turnedFrom.leadInPhrase = was;
+            from = true;
+        }
+        else if (!tracked && turned && turnedOrigin() > p)
+        {
+            // A locate to before the phrase Evolve was turned in (a host's
+            // cycle): the line evolves from where playback lands, and does not
+            // stand still up to that phrase in every pass.
+            turnedFrom.origin = p;
+            turnedFrom.leadInKept = false;
+            from = true;
+        }
+        if (from)
+        {
+            turned = true;
+            turnedPhraseQ = N * barLenQ;
+            refit(liveMotif);
+            if (!running) renderDirty = true;   // the view starts from it
+        }
+    }
+    if (entered) lineEvolve = cfg.evolve;
+    lineQ = newBar * barLenQ;
+    following = tracked = true;
+}
+
+void T5ynthPhraseSequencer::checkLocate(double q0, bool hostSync)
+{
+    if (hostSync != lastHostSync || (hostSync && std::abs(q0 - expectedQ) > kJumpQ)) positioned = tracked = false;
+    lastHostSync = hostSync;
+}
+
+void T5ynthPhraseSequencer::followWhileOff(int numSamples, double bpm, bool hostSync, double hostPpq)
+{
+    if (!rolling || !(bpm > 0.0)) return;
+    const double q0 = hostSync ? hostPpq : posQ;
+    const double q1 = q0 + static_cast<double>(numSamples) * bpm / (60.0 * sampleRate);
+    checkLocate(q0, hostSync);
+    if (liveMotif.origin != kOriginAtNextEntry)   // one not heard yet starts where the part comes on
+    {
+        if (motifDirty) refit(liveMotif);   // the view, still to be rendered, refits it again
+        if (!following || !tracked) follow(static_cast<int>(std::floor(q0 / barLenQ)));
+        for (int b = static_cast<int>(std::floor(lineQ / barLenQ)) + 1; b * barLenQ < q1; ++b) follow(b);
+    }
+    if (!hostSync) posQ = q1;
+    expectedQ = q1;
+}
+
+void T5ynthPhraseSequencer::refit(const Motif& m)
+{
+    if (turned)
+    {
+        Motif from = turnedFrom;
+        from.origin = turnedOrigin();
+        from.leadInKept = from.leadInKept && phraseBarsOf(cfg) * barLenQ == turnedPhraseQ;
+        fitted = fitMotif(from, cfg);
+    }
+    else
+    {
+        fitted = fitMotif(m, cfg);
+    }
+    if (fitted.leadInKept) fittedLeadIn = fitMotif(leadInMotif(fitted), cfg);
+}
+
+void T5ynthPhraseSequencer::lineOf(int phrase, float evolve, Motif& line, Motif& before) const
+{
+    // Every phrase since the starting point played with this Evolve: a new
+    // value makes the line that played the starting point (follow).
+    Config L = cfg;
+    L.evolve = evolve;
+    before = evolvedMotif(fitted, L, phrase - 1);
+    line = before;
+    if (phrase > fitted.origin) evolveOnce(line, L, phrase);
+    if (leadsInto(phrase)) before = fittedLeadIn;
+}
+
 void T5ynthPhraseSequencer::rebuildEvolution(int phrase)
 {
-    // The phrase before the phrase last entered played with the Evolve it
-    // latched (prevEvolve). Any other phrase, or another phrase length that
-    // numbers them anew, has no phrase before that played as such: as after
-    // a locate it derives with the Evolve latched last. A length that comes
-    // back within the phrase last entered numbers them as they played.
-    const float before = phrase == entryPhrase && phraseBarsOf(cfg) == entryBars ? prevEvolve : latchedEvolve;
-    const Config L = latchedConfig();
-    evoPrev = evolvedMotif(fitted, L, phrase - 1);
-    evoCur = evoPrev;
-    if (phrase > fitted.origin) evolveOnce(evoCur, L, phrase);
-    if (before != latchedEvolve)
-    {
-        // A phrase's motif is the origin's evolved with its own latch
-        // (deriveNext): the line entered from that one, and Keep keeps it as
-        // the lead-in.
-        Config B = L;
-        B.evolve = before;
-        evoPrev = evolvedMotif(fitted, B, phrase - 1);
-    }
+    lineOf(phrase, latchedEvolve, evoCur, evoPrev);
     deriveNext(phrase);
-    if (leadsInto(phrase)) evoPrev = fittedLeadIn;
     evoPhrase = phrase;
     evoValid = true;
     publishHeard();
@@ -429,20 +550,14 @@ void T5ynthPhraseSequencer::advanceEvolution(int phrase)
 
 void T5ynthPhraseSequencer::deriveNext(int phrase)
 {
-    // The next phrase latches Evolve as it stands at its entry (§3.8), and
-    // with another value than this phrase's it derives its motif from the
-    // origin with that value (enterBar): the line leads into that motif.
+    // The next phrase latches Evolve as it stands at its entry (§3.8) and
+    // evolves the line playing now by it: the line leads into that motif.
     // processBlock re-derives it when Evolve turns, so a phrase entry always
     // finds it derived with the value it latches.
-    if (cfg.evolve == latchedEvolve)
-    {
-        evoNext = evoCur;
-        if (phrase + 1 > fitted.origin) evolveOnce(evoNext, cfg, phrase + 1);
-    }
-    else
-    {
-        evoNext = evolvedMotif(fitted, cfg, phrase + 1);
-    }
+    // A new value counts from the line playing now, also before the origin
+    // (follow).
+    evoNext = evoCur;
+    if (cfg.evolve != latchedEvolve || phrase + 1 > fitted.origin) evolveOnce(evoNext, cfg, phrase + 1);
     evoNextEvolve = cfg.evolve;
 }
 
@@ -458,10 +573,19 @@ void T5ynthPhraseSequencer::publishHeard()
     // does nothing, its origin stays open) although the view renders it.
     if (!running) return;
     Motif h = evoCur;
-    h.leadInKept = true;
-    h.leadIn = evoPrev;
-    h.leadInPhrase = evoPhrase;
-    heard.write(h, toAudioSeen, static_cast<std::uint32_t>(evoPhrase));
+    h.origin = fitted.origin;
+    h.leadInKept = fitted.leadInKept;
+    h.leadIn = fitted.leadIn;
+    h.leadInPhrase = fitted.leadInPhrase;
+    if (evoPhrase >= fitted.origin)
+    {
+        h.leadInKept = true;
+        h.leadIn = evoPrev;
+        h.leadInPhrase = evoPhrase;
+    }
+    heard.write(h, { toAudioSeen, static_cast<std::uint32_t>(evoPhrase),
+                     static_cast<std::uint32_t>(liveMotif.origin), turned ? 1u : 0u,
+                     floatBits(latchedEvolve) });
 }
 
 // ─── Bars ──────────────────────────────────────────────────────────────────
@@ -532,33 +656,17 @@ void T5ynthPhraseSequencer::enterBar(int newBar, bool continuous)
     bar = newBar;
     barStartQ = static_cast<double>(bar) * barLenQ;
 
-    const int N = phraseBarsOf(cfg);
-    const int p = floorDiv(bar, N);
-    if (!continuous || !evoValid)
-    {
-        latchedEvolve = prevEvolve = cfg.evolve;
-        entryPhrase = p;
-        entryBars = N;
-        rebuildEvolution(p);
-    }
-    else
-    {
-        // A phrase entry latches Evolve (§3.8). The motif the phrase plays is
-        // already derived with it (processBlock re-derives the next phrase's
-        // when Evolve turns), and the phrase before stays the one that
-        // played: the line enters from its last bar (§3.9), and Keep keeps
-        // it as the lead-in. Rebuilt with the new value, the entry came from
-        // a bar that never sounded; a rebuild inside the phrase therefore
-        // derives the phrase before with the value it latched (prevEvolve).
-        if (p != evoPhrase)
-        {
-            prevEvolve = latchedEvolve;
-            entryPhrase = p;
-            entryBars = N;
-        }
-        if (floorMod(bar, N) == 0) latchedEvolve = cfg.evolve;
-        advanceEvolution(p);
-    }
+    // A phrase entry latches Evolve (§3.8). The motif the phrase plays is
+    // already derived with it (processBlock re-derives the next phrase's when
+    // Evolve turns). A new value makes the line of the phrase before the
+    // starting point, so a rebuild from here on gives both as they played: the
+    // line enters from that phrase's last bar (§3.9), and Keep keeps it as the
+    // lead-in. The view of a part that does not play latches what is set.
+    if (running) follow(bar);
+    latchedEvolve = running ? lineEvolve : cfg.evolve;
+    const int p = floorDiv(bar, phraseBarsOf(cfg));
+    if (!continuous || !evoValid) rebuildEvolution(p);
+    else advanceEvolution(p);
 
     // A bar start is a beat: a pending Keys chord applies here at the latest.
     if (keysChanged)
@@ -582,11 +690,25 @@ void T5ynthPhraseSequencer::takeStoredMotif()
 {
     if (toAudio.sequence() == toAudioSeen) return;
     Motif m;
-    std::uint32_t unusedA = 0, unusedB = 0, seqRead = 0;
-    if (toAudio.tryRead(m, unusedA, unusedB, seqRead))
+    MotifChannel::Tags tags;
+    std::uint32_t seqRead = 0;
+    if (toAudio.tryRead(m, tags, seqRead))
     {
         liveMotif = m;
         toAudioSeen = seqRead;
+        turned = false;   // the new motif is the starting point
+        const bool kept = tags.a != 0;
+        if (!kept)
+        {
+            // Its line up to now is the one Evolve as set now gives: a preset
+            // brings both. A kept one is the line that plays, with the Evolve
+            // its phrase latched.
+            motifTaken = following;
+            lineEvolve = cfg.evolve;
+            if (running) latchedEvolve = cfg.evolve;
+        }
+        // One not heard yet starts where the part comes on.
+        if (!running && m.origin == kOriginAtNextEntry) following = false;
         motifDirty = renderDirty = true;
     }
 }
@@ -619,8 +741,7 @@ void T5ynthPhraseSequencer::updateStoppedView()
     if (!stoppedViewStale()) return;
     Motif m = liveMotif;
     if (m.origin == kOriginAtNextEntry) m.origin = floorDiv(0, phraseBarsOf(cfg));
-    fitted = fitMotif(m, cfg);
-    if (fitted.leadInKept) fittedLeadIn = fitMotif(leadInMotif(fitted), cfg);
+    refit(m);
     enterBar(0, false);
     motifDirty = renderDirty = false;
 }
@@ -630,12 +751,14 @@ void T5ynthPhraseSequencer::processBlock(int numSamples, double bpm, bool hostSy
 {
     if (numSamples <= 0 || !cfgValid) return;
 
+    motifTaken = false;
+    takeStoredMotif();
     if (!running)
     {
+        followWhileOff(numSamples, bpm, hostSync, hostPpq);
         updateStoppedView();
         return;
     }
-    takeStoredMotif();
     if (!(bpm > 0.0)) return;
 
     const double dq = static_cast<double>(numSamples) * bpm / (60.0 * sampleRate);
@@ -663,9 +786,7 @@ void T5ynthPhraseSequencer::processBlock(int numSamples, double bpm, bool hostSy
         return i;
     };
 
-    if (hostSync != lastHostSync) positioned = false;
-    if (positioned && hostSync && std::abs(q0 - expectedQ) > kJumpQ) positioned = false;
-    lastHostSync = hostSync;
+    checkLocate(q0, hostSync);
 
     if (liveMotif.origin == kOriginAtNextEntry)
     {
@@ -679,8 +800,7 @@ void T5ynthPhraseSequencer::processBlock(int numSamples, double bpm, bool hostSy
 
     if (motifDirty)
     {
-        fitted = fitMotif(liveMotif, cfg);
-        if (fitted.leadInKept) fittedLeadIn = fitMotif(leadInMotif(fitted), cfg);
+        refit(liveMotif);
         evoValid = false;
     }
 
@@ -840,10 +960,10 @@ int T5ynthPhraseSequencer::readView(std::array<StepView, kMaxBarSteps>& outView)
         v.head   = ((w >> 12) & 1u) != 0;
         v.accent = ((w >> 13) & 1u) != 0;
         v.slide  = ((w >> 14) & 1u) != 0;
-        const std::uint32_t tone = (w >> 15) & 7u;
+        const std::uint32_t tone = (w >> 15) & 15u;
         v.tone   = tone < static_cast<std::uint32_t>(Tone::Count) ? static_cast<Tone>(tone) : Tone::None;
-        v.octave = static_cast<int>((w >> 18) & 7u) - 4;
-        const std::uint32_t label = (w >> 21) & 15u;
+        v.octave = static_cast<int>((w >> 19) & 7u) - 4;
+        const std::uint32_t label = (w >> 22) & 31u;
         v.label  = label < static_cast<std::uint32_t>(ToneLabel::Count) ? static_cast<ToneLabel>(label) : ToneLabel::None;
         outView[static_cast<size_t>(k)] = v;
     }
@@ -856,7 +976,7 @@ Chord T5ynthPhraseSequencer::readChord() const
     Chord c;
     c.rootPc = static_cast<int>(w & 15u);
     for (int m = 1; m < kMaxVoices; ++m)
-        c.iv[static_cast<size_t>(m)] = static_cast<int>((w >> (4 + 5 * (m - 1))) & 31u) - 1;
+        c.iv[static_cast<size_t>(m)] = static_cast<int>((w >> (4 + 4 * (m - 1))) & 15u) - 1;
     return c;
 }
 
@@ -867,7 +987,7 @@ T5ynthPhraseSequencer::MotifChannel::MotifChannel()
     for (auto& w : words) w.store(0, std::memory_order_relaxed);
 }
 
-void T5ynthPhraseSequencer::MotifChannel::write(const Motif& m, std::uint32_t tagA, std::uint32_t tagB)
+void T5ynthPhraseSequencer::MotifChannel::write(const Motif& m, const Tags& tags)
 {
     // Writers serialised by the caller. Odd sequence = write in progress.
     const std::uint32_t s = seq.load(std::memory_order_relaxed);
@@ -875,7 +995,7 @@ void T5ynthPhraseSequencer::MotifChannel::write(const Motif& m, std::uint32_t ta
     std::atomic_thread_fence(std::memory_order_release);
     // Words: the motif's slots, the lead-in's slots, then the header —
     // 0..5 the motif's shape, 6..11 the lead-in's, 12 origin, 13 lead-in
-    // kept, 14 lead-in phrase, 15..16 the tags.
+    // kept, 14 lead-in phrase, 15..19 the tags.
     auto put = [&](int i, std::uint32_t v) { words[static_cast<size_t>(i)].store(v, std::memory_order_relaxed); };
     auto putBody = [&](const MotifBody& b, int slotsAt, int shapeAt) {
         for (int i = 0; i < kMaxMotifSteps; ++i) put(slotsAt + i, packSlot(b.slots[static_cast<size_t>(i)]));
@@ -892,14 +1012,16 @@ void T5ynthPhraseSequencer::MotifChannel::write(const Motif& m, std::uint32_t ta
     put(H + 12, static_cast<std::uint32_t>(m.origin));
     put(H + 13, m.leadInKept ? 1u : 0u);
     put(H + 14, static_cast<std::uint32_t>(m.leadInPhrase));
-    put(H + 15, tagA);
-    put(H + 16, tagB);
-    static_assert(kHeader == 17, "header words as written above");
+    put(H + 15, tags.a);
+    put(H + 16, tags.b);
+    put(H + 17, tags.c);
+    put(H + 18, tags.d);
+    put(H + 19, tags.e);
+    static_assert(kHeader == 20, "header words as written above");
     seq.store(s + 2, std::memory_order_release);
 }
 
-bool T5ynthPhraseSequencer::MotifChannel::tryRead(Motif& m, std::uint32_t& tagA, std::uint32_t& tagB,
-                                                  std::uint32_t& seqRead) const
+bool T5ynthPhraseSequencer::MotifChannel::tryRead(Motif& m, Tags& tags, std::uint32_t& seqRead) const
 {
     const std::uint32_t s1 = seq.load(std::memory_order_acquire);
     if (s1 & 1u) return false;
@@ -925,27 +1047,30 @@ bool T5ynthPhraseSequencer::MotifChannel::tryRead(Motif& m, std::uint32_t& tagA,
     m.origin       = static_cast<int>(get(H + 12));
     m.leadInKept   = get(H + 13) != 0;
     m.leadInPhrase = static_cast<int>(get(H + 14));
-    tagA = get(H + 15);
-    tagB = get(H + 16);
+    tags = { get(H + 15), get(H + 16), get(H + 17), get(H + 18), get(H + 19) };
     seqRead = s1;
     return true;
 }
 
-void T5ynthPhraseSequencer::publish(const Motif& m)
+void T5ynthPhraseSequencer::publish(const Motif& m, bool kept)
 {
-    toAudio.write(m, 0, 0);
+    toAudio.write(m, { kept ? 1u : 0u });
 }
 
-bool T5ynthPhraseSequencer::readHeard(Motif& m, int& phrase, std::uint32_t storedSeq) const
+bool T5ynthPhraseSequencer::readHeard(Heard& h, std::uint32_t storedSeq) const
 {
-    std::uint32_t source = 0, ph = 0, unusedSeq = 0;
+    MotifChannel::Tags tags;
+    std::uint32_t unusedSeq = 0;
     // The audio thread writes this channel only around a refit or a bar
     // crossing, a few words at a time: a read that catches it mid-write
     // succeeds on a retry.
-    while (!heard.tryRead(m, source, ph, unusedSeq))
+    while (!heard.tryRead(h.motif, tags, unusedSeq))
         std::this_thread::yield();
-    if (source != storedSeq) return false;   // from another stored motif
-    phrase = static_cast<int>(ph);
+    if (tags.a != storedSeq) return false;   // from another stored motif
+    h.phrase = static_cast<int>(tags.b);
+    h.storedOrigin = static_cast<int>(tags.c);
+    h.turned = tags.d != 0;
+    std::memcpy(&h.evolve, &tags.e, sizeof h.evolve);
     return true;
 }
 
@@ -954,9 +1079,8 @@ bool T5ynthPhraseSequencer::readHeard(Motif& m, int& phrase, std::uint32_t store
 int T5ynthPhraseSequencer::resolvedStoredOrigin() const
 {
     if (stored.origin != kOriginAtNextEntry) return stored.origin;
-    Motif h;
-    int phrase = 0;
-    return readHeard(h, phrase, toAudio.sequence()) ? h.origin : kOriginAtNextEntry;
+    Heard h;
+    return readHeard(h, toAudio.sequence()) ? h.storedOrigin : kOriginAtNextEntry;
 }
 
 void T5ynthPhraseSequencer::adoptResolvedOrigin()
@@ -970,16 +1094,27 @@ Motif T5ynthPhraseSequencer::getStoredMotif() const
     // reads the published copy rather than `stored`, and resolves the origin
     // against the very publication it read.
     Motif m;
-    std::uint32_t unusedA = 0, unusedB = 0, seqRead = 0;
-    while (!toAudio.tryRead(m, unusedA, unusedB, seqRead))
+    MotifChannel::Tags unused;
+    std::uint32_t seqRead = 0;
+    while (!toAudio.tryRead(m, unused, seqRead))
         std::this_thread::yield();
     if (m.origin == kOriginAtNextEntry)
     {
-        Motif h;
-        int phrase = 0;
-        if (readHeard(h, phrase, seqRead)) m.origin = h.origin;
+        Heard h;
+        if (readHeard(h, seqRead)) m.origin = h.storedOrigin;
     }
     return m;
+}
+
+Motif T5ynthPhraseSequencer::getPlayedMotif(float evolve) const
+{
+    Heard h;
+    if (editOrigin.load(std::memory_order_relaxed) == kOriginAtNextEntry
+        || !readHeard(h, toAudio.sequence()) || !(h.turned || h.evolve != evolve))
+        return getStoredMotif();
+    // As follow() does at the next phrase entry for a value not latched yet.
+    h.motif.origin = h.evolve != evolve ? h.phrase : std::max(h.motif.origin, h.phrase);
+    return h.motif;
 }
 
 void T5ynthPhraseSequencer::setStoredMotif(const Motif& m)
@@ -1000,43 +1135,36 @@ void T5ynthPhraseSequencer::dice(const Config& c, std::uint32_t newSeed)
     publish(stored);
 }
 
-void T5ynthPhraseSequencer::keep()
+bool T5ynthPhraseSequencer::keep()
 {
     const std::lock_guard<std::mutex> lock(editMutex);
-    Motif m;
-    int phrase = 0;
-    if (!readHeard(m, phrase, toAudio.sequence())) return;
-    // m.origin is the stored motif's origin as the audio thread resolved it
-    // (fitMotif carries it). A phrase before it played the motif unevolved:
-    // the origin stays, running or stopped, or the phrases up to it would
-    // start evolving. From the origin on, running: the heard motif anchored
-    // at its own phrase plays on exactly as before, even when the next phrase
-    // has begun meanwhile. Stopped: it starts from the phrase where playback
-    // resumes.
+    Heard h;
+    if (!readHeard(h, toAudio.sequence())) return false;
+    Motif& m = h.motif;
+    // m.origin is the origin of the starting point the line evolves from: the
+    // stored motif's as the audio thread resolved it, or the phrase the line
+    // was in when Evolve last turned. A phrase before it played the starting
+    // point unevolved: its origin and lead-in stay, running or stopped, or the
+    // phrases up to it would start evolving. From the origin on, running: the
+    // heard motif anchored at its own phrase plays on exactly as before, even
+    // when the next phrase has begun meanwhile. Stopped: it starts from the
+    // phrase where playback resumes.
     // The heard motif carries the motif its phrase was entered from as its
     // lead-in: kept with it, the origin phrase enters as without the Keep,
     // in this config and every later one, although the phrase before it now
     // plays the kept motif itself. The lead-in names that phrase, so after a
     // stop it applies only when playback resumes there; anywhere else the
-    // phrase before leads in. Before the origin the motif stays as stored,
-    // its own lead-in included.
-    if (phrase >= m.origin)
-    {
+    // phrase before leads in.
+    if (h.phrase >= m.origin)
         m.origin = editOrigin.load(std::memory_order_relaxed) == kOriginAtNextEntry
                        ? kOriginAtNextEntry
-                       : phrase;
-    }
-    else
-    {
-        m.leadInKept = stored.leadInKept;
-        m.leadIn = stored.leadIn;
-        m.leadInPhrase = stored.leadInPhrase;
-    }
+                       : h.phrase;
     adoptResolvedOrigin();
     undoMotif = stored;
     hasUndo.store(true, std::memory_order_relaxed);
     stored = m;
-    publish(stored);
+    publish(stored, true);
+    return true;
 }
 
 bool T5ynthPhraseSequencer::fromSteps(const StepInput* steps, int count, const Config& c)

@@ -8,15 +8,15 @@
  * The Phrase engine's four parts — Bass, Riff, Lead, Stab — over one harmony
  * and one phrase (docs/PHRASE_SEQ_CONCEPT.md §3.5, §5).
  *
- * Each part is a T5ynthPhraseSequencer with its own motif, rhythm, layer and
- * slide; Key, Octave, Harmony, Bars, Form, Division, Gate and Shuffle reach all
- * four alike. All run on one position, so their bars, chords and phrases
+ * Each part is a T5ynthPhraseSequencer with its own motif, rhythm, layer,
+ * slide and octave; Key, Harmony, Bars, Form, Division, Gate and Shuffle reach
+ * all four alike. All run on one position, so their bars, chords and phrases
  * coincide. A part switched off is stopped and its notes end; switched on, it
  * enters at the common position and plays what it would have been playing
  * there (a bar is a function of its index, §3.9).
  *
  * Strands on the way out: the parts' main lines are StrandId::PhraseMain + part,
- * their layer voices StrandId::PhraseLayer + 4 * part + voice.
+ * their layer voices StrandId::PhraseLayer + kPhraseLayerVoices * part + voice.
  *
  * Audio thread, except part(i)'s message-thread API and the arp part's
  * save / restore.

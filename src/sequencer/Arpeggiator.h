@@ -84,8 +84,9 @@ public:
 
     // ── Sequencer lead: source of last resort, only while the transport runs ─
     /** The lead note the running sequencer just emitted. Used only while no key
-        is held. */
-    void setSeqLead(int midiNote, float velocity);
+        is held. Of a `silent` one the clock and the pattern run, but no note
+        sounds. */
+    void setSeqLead(int midiNote, float velocity, bool silent = false);
     /** Drop the sequencer lead (transport stopped, or the arp switched off). */
     void clearSeqLead();
 
@@ -121,6 +122,7 @@ private:
     std::vector<HeldKey> heldNotes;
     int seqLeadNote = -1;
     float seqLeadVelocity = 0.8f;
+    bool seqLeadSilent = false;
 
     std::vector<PatternStep> pattern;
     bool patternDirty = true;

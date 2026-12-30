@@ -179,14 +179,15 @@ private:
     //   Div:  ComboBox showing sorted StrandDivMult values — value is its own label
     //   Oct:  5-switch-button row "-2 -1 0 +1 +2" mirroring SeqOctave's
     //         convention; the slider stays as a hidden APVTS bridge.
-    //   Dom:  small Label "Dom" + slider 0..1
     static constexpr int kStrandOctBtns = 5;
     juce::ComboBox   strandDivBoxes[kNumExtraStrands];
     juce::TextButton strandOctBtns[kNumExtraStrands][kStrandOctBtns];
     juce::Rectangle<int> strandOctSwitchBounds[kNumExtraStrands]; // unified frames (gen mode only)
     juce::Slider     strandOctaveSliders[kNumExtraStrands]; // hidden APVTS bridge
-    // Dom = full-module-width inline bar (Poly-AT style), label+value in the track.
+    // Vel and Dom ("Gravity"): inline bars (Poly-AT style), half the module each,
+    // label and value in the track.
     std::unique_ptr<SliderRow> strandDomRows[kNumExtraStrands];
+    std::unique_ptr<SliderRow> strandVelRows[kNumExtraStrands];
     // V1 is a display-only dummy module (no params); its frame + placeholders are
     // drawn in paint() from this rect (gen mode only).
     juce::Rectangle<int> v1ModuleBounds;
@@ -201,9 +202,8 @@ private:
     std::unique_ptr<PhraseView> phraseView;
 
     // ── Phrase mode controls (docs/PHRASE_SEQ_CONCEPT.md §4) ──
-    // Key and Oct are the shared scale combos (genScaleRootBox / genScaleTypeBox)
-    // and the octave switchbox (octShiftBtns); everything else binds a phr_*
-    // parameter. Visible only in Phrase mode.
+    // Key is the shared scale combos (genScaleRootBox / genScaleTypeBox);
+    // everything else binds a phr_* parameter. Visible only in Phrase mode.
     //
     // A tagged switchbox on a Choice or Bool parameter: the tag in front,
     // connected segments, and a hidden ComboBox as the APVTS bridge (its
@@ -216,14 +216,31 @@ private:
         juce::Rectangle<int> frame;   // unified border; empty outside Phrase mode
         std::function<void()> onSelect;   // after the segments follow the parameter
     };
-    PhraseSwitch phrHarmSwitch, phrRateSwitch, phrExtSwitch,
-                 phrLenSwitch, phrBarsSwitch;
+    PhraseSwitch phrHarmSwitch, phrRateSwitch,
+                 phrLenSwitch, phrBarsSwitch, phrOctSwitch;
+    PhraseSwitch phrExtSwitch;   // a Bool parameter per segment (PhrExt), no hidden combo
     /** A phrase part: filled while it is on, framed while the controls beside
-     *  it are its own. */
+     *  it are its own. Held and slid up or down while it is on, it sets the
+     *  part's velocity, which its fill shows: opaque at full, transparent at
+     *  none. Such a slide is not a click. */
     struct PartButton : juce::TextButton
     {
+        ~PartButton() override;
         bool shown = false;
+        juce::RangedAudioParameter* velocity = nullptr;
+        std::function<void()> onVelocitySlide;   // the parameter was just set
+        /** The velocity the fill shows. */
+        void showVelocity(float v);
         void paintButton(juce::Graphics& g, bool over, bool down) override;
+        void mouseDown(const juce::MouseEvent& e) override;
+        void mouseDrag(const juce::MouseEvent& e) override;
+        void mouseUp(const juce::MouseEvent& e) override;
+
+    private:
+        void endSlide();
+        float shownVelocity = 1.0f;
+        bool canSlide = false, sliding = false;
+        float slideValue = 1.0f, slideY = 0.0f;
     };
     std::array<PartButton, PhrPart::kCount> phrPartBtns;
     juce::Label phrPartTag;
@@ -232,12 +249,30 @@ private:
     /** Fill and frame follow the processor; the controls move to the part it
      *  shows. Every tick and after a click: does nothing when nothing changed. */
     void refreshPhraseParts();
-    /** Attaches Layer, Slide, Len, Pulses, Rot, Var and Evolve to `part`. */
+    /** Attaches Layer, Slide, Len, Pulses, Rot, Var, Evolve and Oct to `part`. */
     void attachPhrasePart(int part);
-    juce::Label phrKeyTag, phrOctTag, phrLayerTag, phrFormTag;
+    juce::Label phrKeyTag, phrLayerTag, phrFormTag;
     juce::ComboBox phrLayerBox, phrFormBox;
+    // The chord slots, then those of the form's B parts behind their own tag.
     static constexpr int kNumChordSlots = 4;
-    std::array<juce::ComboBox, kNumChordSlots> phrChordBoxes;
+    // Eight in a row: the name has the field to within 3 px of its edges, where
+    // the look-and-feel and the Label's border keep 11 free. resized() is where
+    // the box's Label is laid out, a new one after each change of the look.
+    struct ChordBox : juce::ComboBox
+    {
+        void resized() override
+        {
+            juce::ComboBox::resized();
+            for (auto* c : getChildren())
+                if (auto* l = dynamic_cast<juce::Label*>(c))
+                {
+                    l->setBounds(getLocalBounds().reduced(2, 1));
+                    l->setBorderSize({ 1, 1, 1, 1 });
+                }
+        }
+    };
+    std::array<ChordBox, 2 * kNumChordSlots> phrChordBoxes;
+    juce::Label phrChordBTag;
     std::unique_ptr<SliderRow> phrSlideRow, phrPulsesRow, phrRotationRow,
                                phrVariationRow, phrEvolveRow;
     juce::TextButton phrDiceBtn { "Dice" }, phrKeepBtn { "Keep" },
@@ -246,17 +281,18 @@ private:
                            const juce::StringArray& items, int radioGroupId,
                            const juce::String& tooltip);
     /** Lays the switch out at the left of `row`: the tag, then one segment
-     *  per item, each as wide as its label needs. */
-    void layoutPhraseSwitch(PhraseSwitch& sw, juce::Rectangle<int>& row, int rowH);
-    int phraseSwitchWidth(PhraseSwitch& sw, int rowH);
+     *  per item, each as wide as its label needs less `tight`, or `segmentW`
+     *  if given. */
+    void layoutPhraseSwitch(PhraseSwitch& sw, juce::Rectangle<int>& row, int rowH, int segmentW = 0, int tight = 0);
+    int phraseSwitchWidth(PhraseSwitch& sw, int rowH, int tight = 0);
     std::vector<juce::Component*> phraseControls();
     /** Chord slot labels follow the scale and Ext (Roman numerals, 6 where
-     *  Ext 7's 7 is a major sixth, no7 where Ext asks for a seventh the
-     *  scale lacks; degrees the scale does not have are disabled), and the
-     *  slots and Rate are enabled only
-     *  where they act: Harm = Chords on a scale with degrees. */
+     *  Ext's 7 is a major sixth, no3, no7 and the like for a tone the chord
+     *  lacks; degrees the scale does not have are disabled), and the slots and
+     *  Rate are enabled only where they act: Harm = Chords on a scale with
+     *  degrees. Ext is dimmed where it adds nothing. */
     void refreshPhraseChordSlots();
-    /** Layer's Chord does not apply to Stab (a stab already is the chord). */
+    /** Layer's Chord and Chord + do not apply to Stab (a stab already is the chord). */
     void refreshPhraseLayerItems();
 
     // The SeqEngine resized() last laid the panel out for (-1 before the
@@ -294,11 +330,14 @@ private:
     std::unique_ptr<CA> strandDivA[kNumExtraStrands];
     std::unique_ptr<SA> strandOctaveA[kNumExtraStrands];
     std::unique_ptr<SA> strandDomA[kNumExtraStrands];
+    std::unique_ptr<SA> strandVelA[kNumExtraStrands];
 
     // Phrase attachments
-    std::unique_ptr<CA> phrHarmA, phrRateA, phrExtA, phrLenA, phrBarsA,
-                        phrLayerA, phrFormA;
-    std::array<std::unique_ptr<CA>, kNumChordSlots> phrChordA;
+    std::unique_ptr<CA> phrHarmA, phrRateA, phrLenA, phrBarsA, phrOctA, phrFormA;
+    std::unique_ptr<juce::ParameterAttachment> phrLayerA;
+    bool phrLayerFromParam = false;   // phrLayerBox is being set from the parameter
+    std::array<std::unique_ptr<CA>, 2 * kNumChordSlots> phrChordA;
+    std::array<std::unique_ptr<BA>, PhrExt::kCount> phrExtA;
     std::unique_ptr<SA> phrSlideA, phrPulsesA, phrRotationA, phrVariationA, phrEvolveA;
 
     int currentStep = -1;     // the lit step column (showCurrentStep)

@@ -1124,6 +1124,29 @@ int T5ynthProcessor::arpLeadStrand() const
     return -1;
 }
 
+void T5ynthProcessor::scaleLineVelocities(size_t from)
+{
+    // Before the session log and the arpeggiator read the stream: a replay
+    // and an arpeggio of the line then have the velocities heard. What reads
+    // 0 % is 0, and a note struck with 0 is none (processBlock's dispatch).
+    auto factor = [](float f) { return f < 0.005f ? 0.0f : f; };
+    const float strand[] = { 1.0f, paramCache.gen2Velocity->load(), paramCache.gen3Velocity->load(),
+                             paramCache.gen4Velocity->load(), paramCache.gen5Velocity->load() };
+    for (size_t i = from; i < internalNoteEvents_.size(); ++i)
+    {
+        auto& ev = internalNoteEvents_[i];
+        const int id = ev.strandId;
+        if (ev.type != VoiceEvent::Type::NoteOn || id < 0)
+            continue;
+        if (id < static_cast<int>(std::size(strand)))
+            ev.velocity *= factor(strand[id]);
+        else if (id >= StrandId::PhraseLayer)
+            ev.velocity *= factor(getPhrasePartVelocity((id - StrandId::PhraseLayer) / StrandId::kPhraseLayerVoices));
+        else if (id >= StrandId::PhraseMain && id < StrandId::PhraseMain + PhrPart::kCount)
+            ev.velocity *= factor(getPhrasePartVelocity(id - StrandId::PhraseMain));
+    }
+}
+
 void T5ynthProcessor::endVoicesNow(size_t from, NoteEventLogEntry::Source source)
 {
     // A session log holds the note-ons of what ends here: without the ends its
@@ -2772,10 +2795,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
         juce::ParameterID{PID::phrChord4, 1}, "Phrase Chord 4",
         toChoices(PhrChord::kEntries), PhrChord::Off));
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{PID::phrChordB1, 1}, "Phrase Chord B1",
+        toChoices(PhrChord::kEntries), PhrChord::Off));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{PID::phrChordB2, 1}, "Phrase Chord B2",
+        toChoices(PhrChord::kEntries), PhrChord::Off));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{PID::phrChordB3, 1}, "Phrase Chord B3",
+        toChoices(PhrChord::kEntries), PhrChord::Off));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{PID::phrChordB4, 1}, "Phrase Chord B4",
+        toChoices(PhrChord::kEntries), PhrChord::Off));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{PID::phrChordRate, 1}, "Phrase Chord Rate",
         toChoices(PhrChordRate::kEntries), PhrChordRate::B1));
-    params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID{PID::phrExt7, 1}, "Phrase Ext 7", false));
+    for (const auto& tone : PhrExt::kTones)
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{tone.id, 1}, juce::String("Phrase Ext ") + tone.label, tone.on));
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{PID::phrBars, 1}, "Phrase Bars",
         toChoices(PhrBars::kEntries), PhrBars::B8));
@@ -2807,6 +2843,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID{id.evolve, 1}, name + "Evolve",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{id.octave, 1}, name + "Octave",
+            toChoices(SeqOctave::kEntries), SeqOctave::Zero));
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{id.velocity, 1}, name + "Velocity",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
     }
 
     // Generative sequencer
@@ -2878,6 +2920,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{PID::gen2Dominance, 1}, "S2 Gravity",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{PID::gen2Velocity, 1}, "S2 Velocity",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{PID::gen2Steps, 1}, "S2 Steps", 2, 32, 16));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
@@ -2910,6 +2955,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{PID::gen3Dominance, 1}, "S3 Gravity",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{PID::gen3Velocity, 1}, "S3 Velocity",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{PID::gen3Steps, 1}, "S3 Steps", 2, 32, 16));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
@@ -2942,6 +2990,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{PID::gen4Dominance, 1}, "S4 Gravity",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{PID::gen4Velocity, 1}, "S4 Velocity",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{PID::gen4Steps, 1}, "S4 Steps", 2, 32, 16));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
@@ -2974,6 +3025,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout T5ynthProcessor::createParam
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{PID::gen5Dominance, 1}, "S5 Gravity",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{PID::gen5Velocity, 1}, "S5 Velocity",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{PID::gen5Steps, 1}, "S5 Steps", 2, 32, 16));
     params.push_back(std::make_unique<juce::AudioParameterInt>(
@@ -5260,6 +5314,13 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 if (auto* par = parameters.getParameter(PID::seqSteps))
                     setParamFromAudioThread(*par, par->convertTo0to1(static_cast<float>(n)),
                                             ParamOrigin::HostAutomation);
+                // Step takes the part's octave: the grid sounds where the part
+                // did, its notes stay in the part's register, and From Step
+                // reads them, and the octave, back as they were.
+                if (auto* par = parameters.getParameter(PID::seqOctave))
+                    setParamFromAudioThread(*par,
+                        par->convertTo0to1(paramCache.phrPart[static_cast<size_t>(shown)].octave->load()),
+                        ParamOrigin::HostAutomation);
                 for (int i = 0; i < n; ++i)
                 {
                     const auto& v = view[static_cast<size_t>(i)];
@@ -5511,6 +5572,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             generativeSequencer.stop();
         const size_t eventLogGenSeqBefore_ = internalNoteEvents_.size();
         generativeSequencer.processBlock(buffer, internalNoteEvents_);
+        scaleLineVelocities(eventLogGenSeqBefore_);
         if (eventLogRecordingActive())
             logInternalNoteEventsFrom(eventLogGenSeqBefore_, NoteEventLogEntry::Source::GenerativeSequencer,
                                      seqRunning && arpEnabled);
@@ -5573,6 +5635,7 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         phraseParts.processBlock(seqRunning, phraseSettings, hostTsNum_, hostTsDen_,
                                  numSamples, static_cast<double>(phraseBpm),
                                  phraseHostSync, hostPpq_, internalNoteEvents_);
+        scaleLineVelocities(eventLogPhraseSeqBefore_);
         if (eventLogRecordingActive())
             logInternalNoteEventsFrom(eventLogPhraseSeqBefore_, NoteEventLogEntry::Source::PhraseSequencer,
                                      seqRunning && arpEnabled);
@@ -5719,8 +5782,10 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                         return true;  // drop lead note-ons AND note-offs
                     }),
                 internalNoteEvents_.end());
+            // Of a strand or part turned down to velocity 0 the arpeggio is
+            // silent, but keeps its place in the bar for when it comes back.
             if (leadNote >= 0)
-                arpeggiator.setSeqLead(leadNote, leadVel);
+                arpeggiator.setSeqLead(leadNote, leadVel, leadStrand >= 0 && leadVel <= 0.0f);
         }
         else
         {
@@ -6226,6 +6291,15 @@ void T5ynthProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                         if (ev.type == VoiceEvent::Type::NoteOn)
                         {
                             const bool isBind = (ev.artic != VoiceEvent::Articulation::Normal);
+                            // A strand or part turned down to velocity 0: as in
+                            // MIDI, a note struck with 0 is no note, whatever
+                            // the patch makes of velocity. A slide into it ends
+                            // the note it comes from, which gets no note-off.
+                            if (ev.strandId >= 0 && ev.velocity <= 0.0f)
+                            {
+                                if (isBind) voiceManager.endLine(ev.strandId);
+                                continue;
+                            }
                             // Bind = instant (glideMs 0); Glide + Normal = the
                             // active engine's glide time (Normal's value only
                             // feeds mono legato).
@@ -7889,8 +7963,16 @@ static_assert(PhrForm::Loop == static_cast<int>(PhraseModel::Form::Loop)
 static_assert(PhrLayer::Off == static_cast<int>(PhraseModel::Layer::Off)
               && PhrLayer::Octave == static_cast<int>(PhraseModel::Layer::Octave)
               && PhrLayer::Chord == static_cast<int>(PhraseModel::Layer::Chord)
-              && PhrLayer::Answer == static_cast<int>(PhraseModel::Layer::Answer),
+              && PhrLayer::Answer == static_cast<int>(PhraseModel::Layer::Answer)
+              && PhrLayer::ChordPlus == static_cast<int>(PhraseModel::Layer::ChordPlus),
               "PhrLayer index order must equal PhraseModel::Layer.");
+static_assert((1 << PhrExt::T3) == static_cast<int>(PhraseModel::Ext::T3)
+              && (1 << PhrExt::T5) == static_cast<int>(PhraseModel::Ext::T5)
+              && (1 << PhrExt::T6) == static_cast<int>(PhraseModel::Ext::T6)
+              && (1 << PhrExt::T7) == static_cast<int>(PhraseModel::Ext::T7)
+              && (1 << PhrExt::T9) == static_cast<int>(PhraseModel::Ext::T9)
+              && (1 << PhrExt::T11) == static_cast<int>(PhraseModel::Ext::T11),
+              "PhrExt's order must be that of PhraseModel::Ext's bits.");
 
 PhraseModel::Config T5ynthProcessor::phraseConfigFromParams(int part) const
 {
@@ -7907,8 +7989,16 @@ PhraseModel::Config T5ynthProcessor::phraseConfigFromParams(int part) const
                        idx(paramCache.phrChord2, PhrChord::kCount),
                        idx(paramCache.phrChord3, PhrChord::kCount),
                        idx(paramCache.phrChord4, PhrChord::kCount) };
+    c.chordDegreesB = { idx(paramCache.phrChordB1, PhrChord::kCount),
+                        idx(paramCache.phrChordB2, PhrChord::kCount),
+                        idx(paramCache.phrChordB3, PhrChord::kCount),
+                        idx(paramCache.phrChordB4, PhrChord::kCount) };
     c.chordRateBars = PhrChordRate::bars(idx(paramCache.phrChordRate, PhrChordRate::kCount));
-    c.ext7       = paramCache.phrExt7->load() > 0.5f;
+    using PhraseModel::Ext;
+    auto tone = [](const ParamHandoff::Ref& p, Ext t) { return p->load() > 0.5f ? t : Ext::None; };
+    c.ext        = tone(paramCache.phrExt3, Ext::T3) | tone(paramCache.phrExt5, Ext::T5)
+                 | tone(paramCache.phrExt6, Ext::T6) | tone(paramCache.phrExt7, Ext::T7)
+                 | tone(paramCache.phrExt9, Ext::T9) | tone(paramCache.phrExt11, Ext::T11);
     c.len        = PhrLen::bars(idx(own.len, PhrLen::kCount));
     c.stepsPerBar = PhraseModel::stepsPerBarForDivision(idx(paramCache.seqDivision, SeqDivision::kCount));
     c.pulses     = static_cast<int>(own.pulses->load());
@@ -7923,13 +8013,18 @@ PhraseModel::Config T5ynthProcessor::phraseConfigFromParams(int part) const
     c.scaleRoot  = idx(paramCache.scaleRoot, ScaleRoot::kCount);
     c.gate       = paramCache.seqGate->load();
     c.shuffle    = paramCache.seqShuffle->load();
-    c.transpose  = (idx(paramCache.seqOctave, SeqOctave::kCount) - 2) * 12;
+    c.transpose  = (idx(own.octave, SeqOctave::kCount) - SeqOctave::Zero) * 12;
     return c;
 }
 
 bool T5ynthProcessor::isPhrasePartOn(int part) const
 {
     return paramCache.phrPart[juce::jlimit(0, PhrPart::kCount - 1, part)].on->load() > 0.5f;
+}
+
+float T5ynthProcessor::getPhrasePartVelocity(int part) const
+{
+    return paramCache.phrPart[juce::jlimit(0, PhrPart::kCount - 1, part)].velocity->load();
 }
 
 T5ynthPhraseParts::Settings T5ynthProcessor::phraseSettingsFromParams() const
@@ -7969,12 +8064,21 @@ void T5ynthProcessor::phrasePartClicked(int part)
         {
             // Never used: it takes over what the shown part plays, recast for
             // its own register and tones (fitMotif), as choosing a part did
-            // when one played at a time. Dice gives it a line of its own.
+            // when one played at a time. Dice gives it a line of its own. Its
+            // velocity stays its own.
             const auto& from = PID::phrParts[shown];
-            for (size_t i = 1; i < ids.all().size(); ++i)   // from `layer` on; all() starts with `on`
-                if (const auto* src = parameters.getParameter(from.all()[i]))
-                    write(ids.all()[i], src->getValue());
-            phraseParts.part(part).setStoredMotif(phraseParts.part(shown).getStoredMotif());
+            for (size_t i = 0; i < ids.line().size(); ++i)
+                if (const auto* src = parameters.getParameter(from.line()[i]))
+                    write(ids.line()[i], src->getValue());
+            // A layer that does nothing for one of the two is not a sound to
+            // take over (a Chord layer set on Stab, silent there, would add
+            // chords here).
+            if (const int layer = static_cast<int>(std::lround(parameters.getRawParameterValue(from.layer)->load()));
+                ! PhrLayer::works(layer, shown) || ! PhrLayer::works(layer, part))
+                if (const auto* own = parameters.getParameter(ids.layer))
+                    write(ids.layer, own->getDefaultValue());
+            phraseParts.part(part).setStoredMotif(phraseParts.part(shown).getPlayedMotif(
+                parameters.getRawParameterValue(from.evolve)->load()));
         }
         phrasePartUsed_[static_cast<size_t>(part)].store(true, std::memory_order_relaxed);
         write(ids.on, 1.0f);
@@ -7986,8 +8090,8 @@ bool T5ynthProcessor::isPhrasePartUsed(int part) const
 {
     if (phrasePartUsed_[static_cast<size_t>(part)].load(std::memory_order_relaxed) || isPhrasePartOn(part))
         return true;
-    for (size_t i = 1; i < PID::phrParts[part].all().size(); ++i)
-        if (const auto* par = parameters.getParameter(PID::phrParts[part].all()[i]))
+    for (const char* id : PID::phrParts[part].line())
+        if (const auto* par = parameters.getParameter(id))
             if (std::abs(par->getValue() - par->getDefaultValue()) > 1.0e-4f)
                 return true;
     const auto m = phraseParts.part(part).getStoredMotif();
@@ -8102,11 +8206,14 @@ void T5ynthProcessor::phraseDice()
     const auto seed = static_cast<std::uint32_t>(juce::Random::getSystemRandom().nextInt());
     const int part = getPhraseShownPart();
     phraseParts.part(part).dice(phraseConfigFromParams(part), seed);
+    phraseUndoOctave_[static_cast<size_t>(part)] = -1;
 }
 
 void T5ynthProcessor::phraseKeep()
 {
-    phraseParts.part(getPhraseShownPart()).keep();
+    const int part = getPhraseShownPart();
+    if (phraseParts.part(part).keep())   // else nothing kept, and Undo still means the action before
+        phraseUndoOctave_[static_cast<size_t>(part)] = -1;
 }
 
 bool T5ynthProcessor::phraseFromSteps()
@@ -8125,7 +8232,8 @@ bool T5ynthProcessor::phraseFromSteps()
         return false;
 
     // The analysed motif records the shape it was made for; with Len / Pulses
-    // / Rotation set to it, fitMotif plays it as analysed.
+    // / Rotation set to it, fitMotif plays it as analysed. The octave the
+    // pattern sounded in is Step's own switch, not its notes: it goes along.
     const auto m = phraseParts.part(part).getStoredMotif();
     auto write = [this](const char* id, float value)
     {
@@ -8135,12 +8243,28 @@ bool T5ynthProcessor::phraseFromSteps()
     write(PID::phrParts[part].len, static_cast<float>(m.len == 2 ? PhrLen::B2 : PhrLen::B1));
     write(PID::phrParts[part].pulses, static_cast<float>(m.pulses));
     write(PID::phrParts[part].rotation, static_cast<float>(m.rotation));
+    phraseUndoOctave_[static_cast<size_t>(part)] =
+        static_cast<int>(paramCache.phrPart[static_cast<size_t>(part)].octave->load());
+    write(PID::phrParts[part].octave, paramCache.seqOctave->load());
     return true;
 }
 
 bool T5ynthProcessor::phraseUndo()
 {
-    return phraseParts.part(getPhraseShownPart()).undo();
+    const int part = getPhraseShownPart();
+    if (! phraseParts.part(part).undo())
+        return false;
+    // From Step moved the part's octave with the motif, so the two go back,
+    // and forth again, together.
+    auto& octave = phraseUndoOctave_[static_cast<size_t>(part)];
+    if (octave >= 0)
+        if (auto* par = parameters.getParameter(PID::phrParts[part].octave))
+        {
+            const int now = static_cast<int>(paramCache.phrPart[static_cast<size_t>(part)].octave->load());
+            par->setValueNotifyingHost(par->convertTo0to1(static_cast<float>(octave)));
+            octave = now;
+        }
+    return true;
 }
 
 void T5ynthProcessor::clearPhraseMotifs()
@@ -11159,16 +11283,58 @@ void T5ynthProcessor::setStateInformation(const void* data, int sizeInBytes)
                 for (int i = 0; i < PhrPart::kCount; ++i)
                     append(PID::phrParts[i].on, i == oldPhrasePart ? 1.0f : 0.0f);
                 for (size_t i = 0; i < std::size(PhrOldId::values); ++i)
-                    if (const auto node = find(PhrOldId::values[i]); node.isValid())
-                        append(PID::phrParts[oldPhrasePart].all()[i + 1], node.getProperty("value"));
+                    if (const auto node = find(PhrOldId::values[i]); node.hasProperty("value"))
+                        append(PID::phrParts[oldPhrasePart].line()[i], node.getProperty("value"));
             }
             loadedTree.removeChild(find(PhrOldId::part), nullptr);
             for (const char* id : PhrOldId::values)
                 loadedTree.removeChild(find(id), nullptr);
+
+            // Ext as one choice: its tones' switches.
+            if (const auto ext = find(PhrOldId::ext); ext.isValid())
+            {
+                const int entry = juce::jlimit(0, static_cast<int>(std::size(PhrOldId::exts)) - 1,
+                                               juce::roundToInt(static_cast<float>(ext.getProperty("value", 0.0f))));
+                for (int i = 0; i < PhrExt::kCount; ++i)
+                {
+                    loadedTree.removeChild(find(PhrExt::kTones[i].id), nullptr);
+                    juce::ValueTree node("PARAM");
+                    node.setProperty("id", PhrExt::kTones[i].id, nullptr);
+                    node.setProperty("value", (PhrOldId::exts[entry].tones >> i) & 1 ? 1.0f : 0.0f, nullptr);
+                    loadedTree.appendChild(node, nullptr);
+                }
+                loadedTree.removeChild(ext, nullptr);
+            }
+
+            // The parts shared Step's octave until each got its own: the ones
+            // the state has in use (on, or with a motif, which it saves for
+            // those only) take it over. One never used stays at its default,
+            // which is what tells it apart (isPhrasePartUsed). APVTS saves a
+            // parameter at its default without a value when the state loaded
+            // before had no node for it.
+            if (const auto seqOct = find(PID::seqOctave); seqOct.hasProperty("value"))
+            {
+                const auto motifs = juce::JSON::parse(xml->getStringAttribute("phraseMotifs"));
+                for (int i = 0; i < PhrPart::kCount; ++i)
+                {
+                    const auto& ids = PID::phrParts[i];
+                    const auto on = find(ids.on);
+                    if (hasParam(ids.octave) || ! on.isValid()) continue;
+                    if (static_cast<float>(on.getProperty("value")) <= 0.5f
+                        && ! motifs.getProperty(PhrPart::kEntries[i].key, {}).isObject()) continue;
+                    juce::ValueTree node("PARAM");
+                    node.setProperty("id", ids.octave, nullptr);
+                    node.setProperty("value", seqOct.getProperty("value"), nullptr);
+                    loadedTree.appendChild(node, nullptr);
+                }
+            }
         }
         for (const auto& ids : PID::phrParts)
             for (const char* id : ids.all())
                 patchToLayoutDefault(id);
+        // A state from before Gen's strands had a velocity played them at full.
+        for (const char* id : { PID::gen2Velocity, PID::gen3Velocity, PID::gen4Velocity, PID::gen5Velocity })
+            patchToLayoutDefault(id);
 
         // Calibration migration: rescale values authored under older DSP full-scales
         // so the session sounds identical under the new ones. Done on the loaded tree
@@ -11425,7 +11591,7 @@ static void phraseMotifBodyFromObject(const juce::DynamicObject& obj, PhraseMode
                 continue;
             auto& sl = b.slots[static_cast<size_t>(i)];
             sl.fn = static_cast<PhraseModel::Fn>(choiceFromKey(so->getProperty("fn").toString(), kPhraseFnKeys));
-            sl.member = static_cast<std::uint8_t>(juce::jlimit(0, 3, static_cast<int>(so->getProperty("member"))));
+            sl.member = static_cast<std::uint8_t>(juce::jlimit(0, PhraseModel::kMaxVoices - 1, static_cast<int>(so->getProperty("member"))));
             sl.octave = static_cast<std::int8_t>(juce::jlimit(-1, 1, static_cast<int>(so->getProperty("octave"))));
             sl.accent = static_cast<bool>(so->getProperty("accent"));
             sl.slide = static_cast<bool>(so->getProperty("slide"));
@@ -12634,21 +12800,21 @@ juce::String T5ynthProcessor::exportJsonPreset() const
     // Strands 2..5 full state
     struct StrandIds {
         const char* enable;  const char* role;    const char* octave;  const char* divMult;
-        const char* dominance; const char* steps; const char* pulses;  const char* rotation;
+        const char* dominance; const char* velocity; const char* steps; const char* pulses;  const char* rotation;
         const char* mutation; const char* fS;     const char* fP;      const char* fR;      const char* fM;
     };
     static const StrandIds kExtras[4] = {
         { PID::gen2Enable, PID::gen2Role, PID::gen2Octave, PID::gen2DivMult,
-          PID::gen2Dominance, PID::gen2Steps, PID::gen2Pulses, PID::gen2Rotation,
+          PID::gen2Dominance, PID::gen2Velocity, PID::gen2Steps, PID::gen2Pulses, PID::gen2Rotation,
           PID::gen2Mutation, PID::gen2FixSteps, PID::gen2FixPulses, PID::gen2FixRotation, PID::gen2FixMutation },
         { PID::gen3Enable, PID::gen3Role, PID::gen3Octave, PID::gen3DivMult,
-          PID::gen3Dominance, PID::gen3Steps, PID::gen3Pulses, PID::gen3Rotation,
+          PID::gen3Dominance, PID::gen3Velocity, PID::gen3Steps, PID::gen3Pulses, PID::gen3Rotation,
           PID::gen3Mutation, PID::gen3FixSteps, PID::gen3FixPulses, PID::gen3FixRotation, PID::gen3FixMutation },
         { PID::gen4Enable, PID::gen4Role, PID::gen4Octave, PID::gen4DivMult,
-          PID::gen4Dominance, PID::gen4Steps, PID::gen4Pulses, PID::gen4Rotation,
+          PID::gen4Dominance, PID::gen4Velocity, PID::gen4Steps, PID::gen4Pulses, PID::gen4Rotation,
           PID::gen4Mutation, PID::gen4FixSteps, PID::gen4FixPulses, PID::gen4FixRotation, PID::gen4FixMutation },
         { PID::gen5Enable, PID::gen5Role, PID::gen5Octave, PID::gen5DivMult,
-          PID::gen5Dominance, PID::gen5Steps, PID::gen5Pulses, PID::gen5Rotation,
+          PID::gen5Dominance, PID::gen5Velocity, PID::gen5Steps, PID::gen5Pulses, PID::gen5Rotation,
           PID::gen5Mutation, PID::gen5FixSteps, PID::gen5FixPulses, PID::gen5FixRotation, PID::gen5FixMutation }
     };
     static const char* kExtraKeys[4] = { "strand2", "strand3", "strand4", "strand5" };
@@ -12661,6 +12827,7 @@ juce::String T5ynthProcessor::exportJsonPreset() const
         sn->setProperty("octave",      getInt(ids.octave));
         sn->setProperty("divMult",     choiceToKey(getInt(ids.divMult), StrandDivMult::kEntries));
         sn->setProperty("dominance",   get(ids.dominance));
+        sn->setProperty("velocity",    get(ids.velocity));
         sn->setProperty("steps",       getInt(ids.steps));
         sn->setProperty("pulses",      getInt(ids.pulses));
         sn->setProperty("rotation",    getInt(ids.rotation));
@@ -12690,6 +12857,8 @@ juce::String T5ynthProcessor::exportJsonPreset() const
         obj.setProperty("rotation",  getInt(ids.rotation));
         obj.setProperty("variation", get(ids.variation));
         obj.setProperty("evolve",    get(ids.evolve));
+        obj.setProperty("octave",    choiceToKey(getInt(ids.octave), SeqOctave::kEntries));
+        obj.setProperty("velocity",  get(ids.velocity));
         obj.setProperty("motif",     phraseMotifToVar(phraseParts.part(part).getStoredMotif()));
     };
     phrase->setProperty("part",      choiceToKey(shownPart,                 PhrPart::kEntries));
@@ -12698,19 +12867,30 @@ juce::String T5ynthProcessor::exportJsonPreset() const
     phrase->setProperty("chord2",    choiceToKey(getInt(PID::phrChord2),    PhrChord::kEntries));
     phrase->setProperty("chord3",    choiceToKey(getInt(PID::phrChord3),    PhrChord::kEntries));
     phrase->setProperty("chord4",    choiceToKey(getInt(PID::phrChord4),    PhrChord::kEntries));
+    phrase->setProperty("chordB1",   choiceToKey(getInt(PID::phrChordB1),   PhrChord::kEntries));
+    phrase->setProperty("chordB2",   choiceToKey(getInt(PID::phrChordB2),   PhrChord::kEntries));
+    phrase->setProperty("chordB3",   choiceToKey(getInt(PID::phrChordB3),   PhrChord::kEntries));
+    phrase->setProperty("chordB4",   choiceToKey(getInt(PID::phrChordB4),   PhrChord::kEntries));
     phrase->setProperty("chordRate", choiceToKey(getInt(PID::phrChordRate), PhrChordRate::kEntries));
-    phrase->setProperty("ext7",      get(PID::phrExt7) > 0.5f);
+    for (const auto& tone : PhrExt::kTones)
+        phrase->setProperty(tone.key, get(tone.id) > 0.5f);
     phrase->setProperty("bars",      choiceToKey(getInt(PID::phrBars),      PhrBars::kEntries));
     phrase->setProperty("form",      choiceToKey(getInt(PID::phrForm),      PhrForm::kEntries));
     writePart(*phrase, shownPart);
     juce::DynamicObject::Ptr phraseOwn = new juce::DynamicObject();
     for (int i = 0; i < PhrPart::kCount; ++i)
     {
-        if (! isPhrasePartUsed(i))
-            continue;   // never switched on: the reader restores it so
+        // Never switched on: the reader restores it so. Its velocity can have
+        // been set all the same, by automation, and does not make it used.
+        const bool used = isPhrasePartUsed(i);
+        const auto* velocity = parameters.getParameter(PID::phrParts[i].velocity);
+        if (! used && juce::approximatelyEqual(velocity->getValue(), velocity->getDefaultValue()))
+            continue;
         juce::DynamicObject::Ptr one = new juce::DynamicObject();
         one->setProperty("on", get(PID::phrParts[i].on) > 0.5f);
         writePart(*one, i);
+        if (! used)
+            one->setProperty("used", false);
         phraseOwn->setProperty(PhrPart::kEntries[i].key, one.get());
     }
     phrase->setProperty("parts", phraseOwn.get());
@@ -13686,8 +13866,18 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
         setChoiceParamFromJson(parameters, PID::phrChord2,    ph, "chord2",    PhrChord::kEntries);
         setChoiceParamFromJson(parameters, PID::phrChord3,    ph, "chord3",    PhrChord::kEntries);
         setChoiceParamFromJson(parameters, PID::phrChord4,    ph, "chord4",    PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChordB1,   ph, "chordB1",   PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChordB2,   ph, "chordB2",   PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChordB3,   ph, "chordB3",   PhrChord::kEntries);
+        setChoiceParamFromJson(parameters, PID::phrChordB4,   ph, "chordB4",   PhrChord::kEntries);
         setChoiceParamFromJson(parameters, PID::phrChordRate, ph, "chordRate", PhrChordRate::kEntries);
-        setBoolParamFromJson  (parameters, PID::phrExt7,      ph, "ext7");
+        for (const auto& tone : PhrExt::kTones)
+            setBoolParamFromJson(parameters, tone.id, ph, tone.key);
+        if (ph != nullptr && ph->hasProperty("ext"))   // Ext as one choice
+            for (const auto& entry : PhrOldId::exts)
+                if (ph->getProperty("ext").toString() == entry.key)
+                    for (int i = 0; i < PhrExt::kCount; ++i)
+                        setParam(parameters, PhrExt::kTones[i].id, (entry.tones >> i) & 1 ? 1.0f : 0.0f);
         setChoiceParamFromJson(parameters, PID::phrBars,      ph, "bars",      PhrBars::kEntries);
         setChoiceParamFromJson(parameters, PID::phrForm,      ph, "form",      PhrForm::kEntries);
 
@@ -13714,6 +13904,13 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
             setParamFromJson      (parameters, ids.rotation,  own, "rotation",  toInt);
             setParamFromJson      (parameters, ids.variation, own, "variation");
             setParamFromJson      (parameters, ids.evolve,    own, "evolve");
+            setParamFromJson      (parameters, ids.velocity,  own, "velocity");
+            // Without the key: written when the parts shared Step's octave,
+            // which the sequencer block above has set.
+            if (own != nullptr && ! own->hasProperty("octave"))
+                setParam(parameters, ids.octave, parameters.getRawParameterValue(PID::seqOctave)->load());
+            else
+                setChoiceParamFromJson(parameters, ids.octave, own, "octave", SeqOctave::kEntries);
             phraseParts.part(i).setStoredMotif(own != nullptr && own->hasProperty("motif")
                                                    ? phraseMotifFromVar(own->getProperty("motif"))
                                                    : PhraseModel::Motif {});
@@ -13730,7 +13927,9 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
             else
                 setParam(parameters, PID::phrParts[i].on, own != nullptr ? 1.0f : 0.0f);
             // After the switch: the audio thread marks a part it sees on.
-            phrasePartUsed_[static_cast<size_t>(i)].store(own != nullptr, std::memory_order_relaxed);
+            phrasePartUsed_[static_cast<size_t>(i)].store(own != nullptr
+                                                              && (! own->hasProperty("used") || static_cast<bool>(own->getProperty("used"))),
+                                                          std::memory_order_relaxed);
         }
         setPhraseShownPart(shown);
         phraseParts.setArpPart(ph != nullptr && ph->hasProperty("arpPart")
@@ -13802,21 +14001,21 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
         // at its APVTS default).
         struct StrandImportIds {
             const char* enable;  const char* role;    const char* octave;  const char* divMult;
-            const char* dominance; const char* steps; const char* pulses;  const char* rotation;
+            const char* dominance; const char* velocity; const char* steps; const char* pulses;  const char* rotation;
             const char* mutation; const char* fS;     const char* fP;      const char* fR;      const char* fM;
         };
         static const StrandImportIds kExtrasImport[4] = {
             { PID::gen2Enable, PID::gen2Role, PID::gen2Octave, PID::gen2DivMult,
-              PID::gen2Dominance, PID::gen2Steps, PID::gen2Pulses, PID::gen2Rotation,
+              PID::gen2Dominance, PID::gen2Velocity, PID::gen2Steps, PID::gen2Pulses, PID::gen2Rotation,
               PID::gen2Mutation, PID::gen2FixSteps, PID::gen2FixPulses, PID::gen2FixRotation, PID::gen2FixMutation },
             { PID::gen3Enable, PID::gen3Role, PID::gen3Octave, PID::gen3DivMult,
-              PID::gen3Dominance, PID::gen3Steps, PID::gen3Pulses, PID::gen3Rotation,
+              PID::gen3Dominance, PID::gen3Velocity, PID::gen3Steps, PID::gen3Pulses, PID::gen3Rotation,
               PID::gen3Mutation, PID::gen3FixSteps, PID::gen3FixPulses, PID::gen3FixRotation, PID::gen3FixMutation },
             { PID::gen4Enable, PID::gen4Role, PID::gen4Octave, PID::gen4DivMult,
-              PID::gen4Dominance, PID::gen4Steps, PID::gen4Pulses, PID::gen4Rotation,
+              PID::gen4Dominance, PID::gen4Velocity, PID::gen4Steps, PID::gen4Pulses, PID::gen4Rotation,
               PID::gen4Mutation, PID::gen4FixSteps, PID::gen4FixPulses, PID::gen4FixRotation, PID::gen4FixMutation },
             { PID::gen5Enable, PID::gen5Role, PID::gen5Octave, PID::gen5DivMult,
-              PID::gen5Dominance, PID::gen5Steps, PID::gen5Pulses, PID::gen5Rotation,
+              PID::gen5Dominance, PID::gen5Velocity, PID::gen5Steps, PID::gen5Pulses, PID::gen5Rotation,
               PID::gen5Mutation, PID::gen5FixSteps, PID::gen5FixPulses, PID::gen5FixRotation, PID::gen5FixMutation }
         };
         static const char* kExtraKeysImport[4] = { "strand2", "strand3", "strand4", "strand5" };
@@ -13833,6 +14032,7 @@ bool T5ynthProcessor::importJsonPreset(const juce::String& json)
             setParamFromJson(parameters, ids.octave, sn, "octave", readInt);
             setChoiceParamFromJson(parameters, ids.divMult, sn, "divMult", StrandDivMult::kEntries);
             setParamFromJson(parameters, ids.dominance, sn, "dominance");
+            setParamFromJson(parameters, ids.velocity, sn, "velocity");
             setParamFromJson(parameters, ids.steps,    sn, "steps",    readInt);
             setParamFromJson(parameters, ids.pulses,   sn, "pulses",   readInt);
             setParamFromJson(parameters, ids.rotation, sn, "rotation", readInt);

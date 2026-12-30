@@ -11,8 +11,9 @@ namespace StrandId
     // generative strands.
     constexpr int PhraseMain       = 9;    // 9-12: the phrase parts' main lines
     constexpr int ComputerKeyboard = 15;
-    constexpr int PhraseLayer      = 16;   // 16-31: the phrase parts' layers, four voices each
-    constexpr int Max              = 31;
+    constexpr int PhraseLayer      = 16;   // 16-43: the phrase parts' layers, seven voices each
+    constexpr int kPhraseLayerVoices = 7;
+    constexpr int Max              = 43;
 
     /** The lines the sustain and sostenuto pedals hold. */
     constexpr bool followsPedals(int id)

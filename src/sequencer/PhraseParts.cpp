@@ -4,12 +4,16 @@
 #include <cmath>
 
 static_assert(T5ynthPhraseParts::kNumParts <= StrandId::ComputerKeyboard - StrandId::PhraseMain
-                  && StrandId::PhraseLayer + 4 * T5ynthPhraseParts::kNumParts - 1 <= StrandId::Max,
+                  && StrandId::PhraseLayer + StrandId::kPhraseLayerVoices * T5ynthPhraseParts::kNumParts - 1 <= StrandId::Max
+                  && StrandId::kPhraseLayerVoices == PhraseModel::kMaxVoices,
               "the phrase parts' strands fit their range");
 
 void T5ynthPhraseParts::prepare(double newSampleRate)
 {
     sampleRate = newSampleRate;
+    // Under a host what plays after this is a new playback (a bounce, which
+    // may come without a block in between that says the host had stopped).
+    lastHostSync = false;
     for (auto& p : parts) p.prepare(newSampleRate);
 }
 
@@ -29,7 +33,8 @@ void T5ynthPhraseParts::mapStrands(int part, size_t from, std::vector<VoiceEvent
     {
         int& s = out[i].strandId;
         s = s < 0 ? StrandId::PhraseMain + part
-                  : StrandId::PhraseLayer + 4 * part + std::clamp(s - 5, 0, 3);
+                  : StrandId::PhraseLayer + StrandId::kPhraseLayerVoices * part
+                        + std::clamp(s - 5, 0, StrandId::kPhraseLayerVoices - 1);
     }
 }
 
@@ -59,6 +64,11 @@ void T5ynthPhraseParts::processBlock(bool play, const Settings& s, int tsNumerat
         clockQ = 0.0;
         positioned = false;
     }
+    // Every playback starts from the stored motifs: ours, and the host's when
+    // its transport starts under a sequencer that is running. A part that is
+    // off has a line to forget too, and follows from the start.
+    if (play != playing || (play && hostSync && ! lastHostSync))
+        for (auto& p : parts) p.newPlayback(play, clockQ);
     playing = play;
 
     // A part that plays on through this block sees the bars start; with none,
@@ -81,7 +91,7 @@ void T5ynthPhraseParts::processBlock(bool play, const Settings& s, int tsNumerat
             {
                 // processBlock emits nothing once stopped: end what sounds first.
                 endNotes(i, out);
-                p.stop();
+                if (play) p.pause(); else p.stop();
             }
         }
         else if (wanted)

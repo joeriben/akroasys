@@ -157,9 +157,9 @@ each entry is marked open in the library.
 ### Sequencer
 
 - **Phrase: Bass, Riff, Lead and Stab play together.** Each part has its own
-  switch, motif, Len, Pulses, Rot, Slide, Var, Evolve and Layer, so a bass
-  stays as it is while you change the lead over it. Key, octave, harmony, Bars
-  and Form are shared: the parts are in the same bar over the same chord. A
+  switch, motif, Len, Pulses, Rot, Slide, Var, Evolve, Layer, Oct and velocity, so a bass
+  stays as it is while you change the lead over it. Key, harmony, Bars and Form
+  are shared: the parts are in the same bar over the same chord. A
   click on a part adds it and shows its controls; a click on the framed one
   switches it off or on. A part used for the first time starts with the line of
   the part shown before, in its own register; Dice gives it its own. Dice, Keep,
@@ -170,13 +170,44 @@ each entry is marked open in the library.
   its notes, a slide drawn through to the note it reaches, and at the left the
   bar, the form's letter and the chord in words. The abbreviations under the
   notes are gone.
+- **Phrase: an octave per part.** Oct moves the framed part, its layer included;
+  Step's octave no longer moves Phrase. The octave goes along both ways: from
+  Phrase to Step, and back with From Step.
+- **Phrase: Evolve goes on from the line that plays.** Turning it no longer goes
+  back to the stored motif: 0 holds the line as it has become, and turning it up
+  again develops it from there. STOP still returns to the stored motif, Keep
+  stores the line. The control now works over its whole travel with few Pulses
+  too: with 4 Pulses, 25 % changes a note in about every fourth phrase, 100 % in
+  every phrase. It is dimmed for Stab, whose motif has no notes to change.
+- **Phrase and Gen: a velocity per voice.** In Phrase, hold the button of
+  a part that is on and slide up or down; the button and the part's notes in the
+  display run from light green at full velocity to black at 0. In Gen, S2 to S5 have a Vel
+  slider beside Gravity. It scales the velocities the sequencer plays, so it is
+  heard as far as the sound answers to velocity; at 0 the voice is silent in
+  any sound.
+- **Phrase: four chords more, for the B parts of the form.** The four fields
+  behind the B are the chords the B parts play, the first four are then the A
+  parts': with ABAB over 8 bars eight different chords, with AABA over 16 a
+  bridge of its own. With the B fields at – all parts play the first four, as
+  before and as in every existing preset. The chord fields and Rate can now
+  also be set while they are dimmed.
+- **Phrase: Ext switches each tone of the chords.** 3, 5, 6, 7, 9 and 11, any of
+  them together, always the scale's own; the root sounds in any case. Stab and
+  the Chord layers play them at once, Riff and Lead from the next Dice. A 6, 9
+  or 11 that jazz harmony avoids on a chord is left out there, by the chord's
+  function in the key and in the chord slots: no 11 on Imaj7, no 13 on the ii
+  of a ii–V–I. 3, 5 and 7 always sound.
+- **Phrase: Chord +, a layer like Chord in wide voicings.** For Bass, Riff and
+  Lead: drop 2 and drop 2 and 4, and with a ninth or eleventh the root alone in
+  the bass under the rest.
 - Changing from Step to Phrase or Gen with the arpeggiator on no longer cuts the
   arpeggio's note.
-- Presets and sessions with a Phrase part from 3.2.0 play as before. Host
-  automation recorded on that version's Phrase Part, Len, Pulses, Rotation,
-  Variation, Evolve, Layer and Slide is not carried over; each part has its own
-  now. A session saved with this version opens in 3.2.0 with those eight at
-  their defaults.
+- Presets and sessions with a Phrase part from 3.2.0 play as before, at the
+  octave they had; with Evolve up, the notes it changes can be others. Host
+  automation of Seq Octave no longer reaches Phrase, and automation recorded
+  on that version's Phrase Part, Len, Pulses, Rotation, Variation, Evolve,
+  Layer and Slide is not carried over; each part has its own now. A session
+  saved with this version opens in 3.2.0 with those eight at their defaults.
 
 ### MIDI
 

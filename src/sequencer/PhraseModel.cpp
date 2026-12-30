@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <numeric>
 
 namespace PhraseModel
 {
@@ -65,7 +66,8 @@ void insertionSort(T* a, int n, Less less)
 bool Config::operator==(const Config& o) const
 {
     return part == o.part && harm == o.harm && chordDegrees == o.chordDegrees
-        && chordRateBars == o.chordRateBars && ext7 == o.ext7 && len == o.len
+        && chordDegreesB == o.chordDegreesB
+        && chordRateBars == o.chordRateBars && ext == o.ext && len == o.len
         && stepsPerBar == o.stepsPerBar && pulses == o.pulses && rotation == o.rotation
         && phraseBars == o.phraseBars && form == o.form && variation == o.variation
         && evolve == o.evolve && slide == o.slide && layer == o.layer
@@ -157,7 +159,7 @@ bool chordsAvailable(int scaleType)
     return scaleOf(scaleType) != ScaleQuantizer::Off;
 }
 
-Chord chordForDegree(int degree0, int scaleType, int scaleRoot, bool ext7)
+Chord chordForDegree(int degree0, int scaleType, int scaleRoot, Ext ext)
 {
     const auto s = scaleOf(scaleType);
     Chord c;
@@ -165,7 +167,7 @@ Chord chordForDegree(int degree0, int scaleType, int scaleRoot, bool ext7)
     {
         // Chromatic: degrees mean nothing; root + fifth on the tonic (§3.3).
         c.rootPc = floorMod(scaleRoot, 12);
-        c.iv = { 0, -1, 7, -1 };
+        c.iv = { 0, -1, 7, -1, -1, -1, -1 };
         return c;
     }
 
@@ -177,21 +179,109 @@ Chord chordForDegree(int degree0, int scaleType, int scaleRoot, bool ext7)
 
     if (n == 7)
     {
-        // Heptatonic: stack alternate scale steps (diatonic triads / sevenths).
-        auto above = [&](int k) { return floorMod(deg[(d + k) % 7] - rootSemi, 12); };
-        c.iv = { 0, above(2), above(4), ext7 ? above(6) : -1 };
+        // Heptatonic: each number is the scale's step of that number.
+        auto step = [&](Ext tone, int k) { return has(ext, tone) ? floorMod(deg[(d + k) % 7] - rootSemi, 12) : -1; };
+        c.iv = { 0, step(Ext::T3, 2), step(Ext::T5, 4), step(Ext::T7, 6),
+                 step(Ext::T9, 1), step(Ext::T11, 3), step(Ext::T6, 5) };
         return c;
     }
 
     // Other scales: the scale tone inside each tertian band above the root.
+    // What the fifth takes no other member has, whether the 5 is asked for
+    // or not: a number means the same tone beside any others.
     std::uint16_t rel = 0;
     for (int k = 0; k < n; ++k)
         rel |= static_cast<std::uint16_t>(1u << floorMod(deg[k] - rootSemi, 12));
-    auto has = [&](int iv) { return (rel >> iv) & 1u; };
-    c.iv[1] = has(3) ? 3 : has(4) ? 4 : -1;
-    c.iv[2] = has(7) ? 7 : has(6) ? 6 : has(8) ? 8 : -1;
-    c.iv[3] = !ext7 ? -1 : has(10) ? 10 : has(11) ? 11 : -1;
+    auto in = [&](int iv) { return ((rel >> iv) & 1u) != 0; };
+    const int fifth = in(7) ? 7 : in(6) ? 6 : in(8) ? 8 : -1;
+    if (has(ext, Ext::T3))  c.iv[Third]    = in(3) ? 3 : in(4) ? 4 : -1;
+    if (has(ext, Ext::T5))  c.iv[Fifth]    = fifth;
+    if (has(ext, Ext::T6))  c.iv[Sixth]    = in(9) ? 9 : in(8) && fifth != 8 ? 8 : -1;
+    if (has(ext, Ext::T7))  c.iv[Seventh]  = in(10) ? 10 : in(11) ? 11 : -1;
+    if (has(ext, Ext::T9))  c.iv[Ninth]    = in(2) ? 2 : in(1) ? 1 : -1;
+    if (has(ext, Ext::T11)) c.iv[Eleventh] = in(5) ? 5 : in(6) && fifth != 6 ? 6 : -1;
     return c;
+}
+
+namespace
+{
+/** Where a chord stands in the loop: a bit per degree in play, and the next two
+ *  chords, each another than the one before it; −1 for none. */
+struct Place { std::uint16_t loop = 1; int next = -1, afterNext = -1; };
+
+/** What of Ext a chord keeps by its function (§3.3). 3, 5 and 7 stay. A 6, 9
+ *  or 11 stays where it is an available tension: a whole step above a tone of
+ *  the degree's seventh chord and a semitone above none. Beside that:
+ *   - On a dominant seventh chord the ♭9 and ♯9, the ♭13 beside its 7, the 13
+ *     over a ♭5.
+ *   - Where no third sounds a perfect 11 is the fourth of a sus chord; not
+ *     beside a major 7. Over it a ♭9 stays (7sus♭9) on the tonic, on the V, on
+ *     a chord alone in the loop and on one that goes a fourth up; on the V the
+ *     ♭13 with it.
+ *   - Beside its third a II has no 13: it is the third of the V to come. */
+Ext availableTones(int d, int scaleType, Ext ext, const Place& at)
+{
+    const auto s = scaleOf(scaleType);
+    if (s == ScaleQuantizer::Off) return ext;
+    const auto& deg = ScaleQuantizer::kScaleDegrees[s];
+    auto fourthUp = [&deg](int from, int to) { return to >= 0 && floorMod(deg[to] - deg[from], 12) == 5; };
+    auto isDominant = [](const Chord& c) { return c.iv[Third] == 4 && c.iv[Seventh] == 10; };
+
+    // The degree's seventh chord is the scale's, whether Ext has its 5 and 7 on
+    // or not: a tone's function does not change with them.
+    const Chord c = chordForDegree(d, scaleType, 0, Ext::All);
+    const int third = c.iv[Third], seventh = c.iv[Seventh];
+    const int ninth = c.iv[Ninth], eleventh = c.iv[Eleventh], sixth = c.iv[Sixth];
+    const int fifth = c.iv[Fifth] >= 0 ? c.iv[Fifth] : 7;
+    const bool dominant = isDominant(c), withSeventh = has(ext, Ext::T7);
+    auto tension = [&](int iv)
+    {
+        bool wholeStep = false;
+        for (const int tone : { 0, third, fifth, seventh })
+        {
+            if (tone < 0) continue;
+            const int up = floorMod(iv - tone, 12);
+            if (up == 1) return false;
+            wholeStep = wholeStep || up == 2;
+        }
+        return wholeStep;
+    };
+
+    const bool thirdSounds = has(ext, Ext::T3) && third >= 0;
+    const bool sus = eleventh == 5 && !thirdSounds;
+    const bool susFlat9 = sus && has(ext, Ext::T11) && ninth == 1 && fifth == 7 && seventh != 11
+                          && (d == 0 || deg[d] == 7 || at.next < 0 || fourthUp(d, at.next));
+
+    bool second = false;
+    if (thirdSounds && third == 3 && sixth == 9)
+    {
+        // The II of the key, whose tonic, V or VII is in the loop.
+        if (deg[d] == 2)
+            for (int k = 0; k < degreeCount(scaleType); ++k)
+                second = second || (((at.loop >> k) & 1u) != 0 && (deg[k] == 0 || deg[k] == 7 || deg[k] == 11));
+        // The II of another: it goes to that key's V. The tonic's chord and a
+        // V that is the tonic's stay the tonic (Dorian i IV, Mixolydian v I),
+        // but where the V goes on to its own I.
+        if (fourthUp(d, at.next) && isDominant(chordForDegree(at.next, scaleType, 0, Ext::All)))
+            second = second || (d != 0 && at.next != 0) || fourthUp(at.next, at.afterNext);
+    }
+
+    const bool has9 = tension(ninth) || (dominant && (ninth == 1 || ninth == 3)) || susFlat9;
+    const bool has11 = sus ? !(withSeventh && seventh == 11) : tension(eleventh);
+    const bool has13 = !second && (tension(sixth)
+                                   || (sixth == 8 && withSeventh && (dominant || (susFlat9 && deg[d] == 7)))
+                                   || (sixth == 9 && dominant && fifth == 6));
+    int out = static_cast<int>(ext);
+    if (!has9)  out &= ~static_cast<int>(Ext::T9);
+    if (!has11) out &= ~static_cast<int>(Ext::T11);
+    if (!has13) out &= ~static_cast<int>(Ext::T6);
+    return static_cast<Ext>(out);
+}
+} // namespace
+
+Chord tonicChord(const Config& cfg)
+{
+    return chordForDegree(0, cfg.scaleType, cfg.scaleRoot, availableTones(0, cfg.scaleType, cfg.ext, {}));
 }
 
 Chord chordFromKeys(int lowestNote, std::uint16_t pcMask)
@@ -216,7 +306,7 @@ Chord chordFromKeys(int lowestNote, std::uint16_t pcMask)
 
     // Leftover held pitch classes fill the members the bands left empty, in
     // ascending order (sus4 → the 4th sounds as the third, a sixth as the 7).
-    for (int m = 1; m < kMaxVoices; ++m)
+    for (int m = Third; m <= Seventh; ++m)
     {
         if (c.iv[static_cast<size_t>(m)] >= 0) continue;
         for (int iv = 1; iv < 12; ++iv)
@@ -230,32 +320,156 @@ Chord chordFromKeys(int lowestNote, std::uint16_t pcMask)
     return c;
 }
 
-int activeChordSlots(const Config& cfg, std::array<int, 4>& degrees0)
+namespace
+{
+int slotsInPlay(const Config& cfg, const std::array<int, 4>& slots, std::array<int, 4>& degrees0)
 {
     if (!chordsAvailable(cfg.scaleType)) return 0;
     const int n = degreeCount(cfg.scaleType);
     int count = 0;
-    for (int d : cfg.chordDegrees)
+    for (int d : slots)
         if (d >= 1 && d <= n)
             degrees0[static_cast<size_t>(count++)] = d - 1;
     return count;
 }
 
+/** The chords bar by bar, for Pedal and Chords (§3.3). The slots loop over the
+ *  absolute bar. Where the form has B parts and a B slot is in play, the A
+ *  parts go through the A slots and the B parts through the B slots. */
+class Progression
+{
+public:
+    explicit Progression(const Config& c) : cfg(c), rate(std::max(1, c.chordRateBars)), grid(rate)
+    {
+        if (c.harm == Harm::Chords)
+        {
+            a.n = activeChordSlots(c, a.degrees);
+            b.n = c.form == Form::Loop ? 0 : activeChordSlotsB(c, b.degrees);
+        }
+        if (b.n == 0) return;
+        if (a.n == 0) a.n = 1;   // no slot in play: the tonic, degree 0
+        phrase = phraseBarsOf(c);
+        unit = phrase / 4;
+        grid = std::min(rate, unit);
+        perPart = std::max(1, unit / rate);
+        a.perPhrase = perPart * (c.form == Form::ABAB ? 2 : 3);
+        b.perPhrase = perPart * (c.form == Form::ABAB ? 2 : 1);
+    }
+
+    bool tonicOnly() const { return a.n == 0; }
+    bool hasB() const { return b.n > 0; }
+    /** Bars from one place a chord can change to the next. */
+    int gridBars() const { return grid; }
+    /** After how many of them the chords repeat. */
+    int period() const
+    {
+        if (!hasB()) return a.n;
+        const int ofA = rate > unit ? std::lcm(a.n * rate, phrase) / phrase : a.phrases();
+        return std::lcm(ofA, b.phrases()) * (phrase / grid);
+    }
+
+    /** The degree at grid place `at`. */
+    int degree(int at) const
+    {
+        if (tonicOnly()) return 0;
+        const int bar = at * grid;
+        const bool isB = inB(bar);
+        const Slots& s = isB ? b : a;
+        // One chord over more than a part: B only cuts into it.
+        if (!hasB() || (!isB && rate > unit)) return s.at(floorDiv(bar, rate));
+
+        // The parts of a letter side by side are one stretch. It starts on the
+        // letter's first chord; what the stretch before had no room for comes
+        // first, and what the phrase has none for goes on in the next phrase.
+        const int inPhrase = floorMod(bar, phrase), part = inPhrase / unit;
+        const bool aaba = cfg.form == Form::AABA;
+        const bool second = cfg.form != Form::AAAB && part >= (aaba ? 3 : 2);
+        const int from = isB ? part : second ? (aaba ? 3 : 2) : 0;
+        const int before = second ? (aaba ? 2 : 1) * perPart : 0;
+        const int k = (inPhrase - from * unit) / rate;
+        if (s.phrases() == 1) return s.at((before < s.n ? before : 0) + k);
+        return s.at(floorDiv(bar, phrase) * s.perPhrase + before + k);
+    }
+
+    /** Whether a slot begins at grid place `at`, the one before's chord or not. */
+    bool begins(int at) const
+    {
+        if (!hasB()) return true;
+        const int bar = at * grid;
+        const bool isB = inB(bar);
+        return isB != inB(bar - 1) || (isB ? floorMod(bar, unit) : bar) % rate == 0;
+    }
+
+    Chord chord(int at) const
+    {
+        if (tonicOnly()) return tonicChord(cfg);
+        // Its place among the chords: which are played, and the next two, each
+        // another than the one before it.
+        if (played == 0)
+            for (int k = 0, n = period(); k < n; ++k)
+                played |= static_cast<std::uint16_t>(1u << degree(k));
+        const int d = degree(at);
+        Place in;
+        in.loop = played;
+        if ((played & (played - 1u)) != 0)   // more than one: both come round
+            for (int k = 1; in.afterNext < 0; ++k)
+            {
+                const int other = degree(at + k);
+                if (in.next < 0) { if (other != d) in.next = other; }
+                else if (other != in.next) in.afterNext = other;
+            }
+        return chordForDegree(d, cfg.scaleType, cfg.scaleRoot, availableTones(d, cfg.scaleType, cfg.ext, in));
+    }
+
+private:
+    /** A letter's slots in play, and how many chords a phrase has room for. */
+    struct Slots
+    {
+        std::array<int, 4> degrees {};
+        int n = 0, perPhrase = 1;
+
+        int at(int k) const { return degrees[static_cast<size_t>(floorMod(k, n))]; }
+        /** After how many phrases they start again. Of four over three A parts
+         *  the fourth goes: B stands in its place, and every phrase starts on
+         *  the first. */
+        int phrases() const { return perPhrase >= n || perPhrase == 3 ? 1 : n / std::gcd(n, perPhrase); }
+    };
+
+    bool inB(int bar) const { return hasB() && isBUnit(cfg, bar); }
+
+    const Config& cfg;
+    Slots a, b;
+    int rate, grid;
+    // With B slots in play: the phrase and a part in bars, and the chords a part
+    // has room for.
+    int phrase = 4, unit = 1, perPart = 1;
+    mutable std::uint16_t played = 0;   // a bit per degree, once chord() needs it
+};
+} // namespace
+
+int activeChordSlots(const Config& cfg, std::array<int, 4>& degrees0)
+{
+    return slotsInPlay(cfg, cfg.chordDegrees, degrees0);
+}
+
+int activeChordSlotsB(const Config& cfg, std::array<int, 4>& degrees0)
+{
+    return slotsInPlay(cfg, cfg.chordDegreesB, degrees0);
+}
+
 int chordDegreeForBar(const Config& cfg, int bar)
 {
-    if (cfg.harm != Harm::Chords) return 0;
-    std::array<int, 4> deg {};
-    const int n = activeChordSlots(cfg, deg);
-    if (n == 0) return 0;
-    return deg[static_cast<size_t>(floorMod(floorDiv(bar, std::max(1, cfg.chordRateBars)), n))];
+    const Progression p(cfg);
+    return p.degree(floorDiv(bar, p.gridBars()));
 }
 
 Chord chordForBar(const Config& cfg, int bar)
 {
-    return chordForDegree(chordDegreeForBar(cfg, bar), cfg.scaleType, cfg.scaleRoot, cfg.ext7);
+    const Progression p(cfg);
+    return p.chord(floorDiv(bar, p.gridBars()));
 }
 
-ChordLabel chordLabel(int degree0, int scaleType, bool ext7)
+ChordLabel chordLabel(int degree0, int scaleType, Ext ext)
 {
     ChordLabel l;
     const auto s = scaleOf(scaleType);
@@ -281,11 +495,15 @@ ChordLabel chordLabel(int degree0, int scaleType, bool ext7)
         l.accidental = kAcc[rootSemi];
     }
 
-    const Chord c = chordForDegree(d, scaleType, 0, ext7);
-    l.third = c.iv[1];
-    l.fifth = c.iv[2];
-    l.seventh = c.iv[3];
-    l.ext7 = ext7;
+    // The triad names the degree, whether Ext has its 3 and 5 on or not.
+    const Chord c = chordForDegree(d, scaleType, 0, ext | Ext::Triad);
+    l.third = c.iv[Third];
+    l.fifth = c.iv[Fifth];
+    l.sixth = c.iv[Sixth];
+    l.seventh = c.iv[Seventh];
+    l.ninth = c.iv[Ninth];
+    l.eleventh = c.iv[Eleventh];
+    l.ext = ext;
     return l;
 }
 
@@ -316,13 +534,13 @@ bool inThirdVocabulary(int iv) { return iv == 2 || iv == 3 || iv == 4 || iv == 5
 bool inFifthVocabulary(int iv) { return iv == 6 || iv == 7 || iv == 8; }
 
 /** Whether the chord's name names member `m` in its own vocabulary (R, the
- *  triad, the seventh / sixth); a member it does not is an add…. */
+ *  triad, the seventh / sixth, a 9 or 11); a member it does not is an add…. */
 bool namedByChord(const Chord& c, int m)
 {
     const int iv = c.iv[static_cast<size_t>(m)];
     if (m == Third) return inThirdVocabulary(iv);
     if (m == Fifth) return inFifthVocabulary(iv);
-    if (m == Seventh) return iv == 9 || iv == 10 || iv == 11;
+    if (m == Seventh || m == Sixth) return iv >= 8 && iv <= 11;
     return true;
 }
 
@@ -354,6 +572,9 @@ std::string toneLabelText(ToneLabel l)
         case ToneLabel::Sharp11:  return std::string(kSharp) + "11";
         case ToneLabel::Flat13:   return std::string(kFlat) + "13";
         case ToneLabel::Major7:   return "maj7";
+        case ToneLabel::Flat6:    return std::string(kFlat) + "6";
+        case ToneLabel::Flat11:   return std::string(kFlat) + "11";
+        case ToneLabel::Thirteenth: return "13";
         case ToneLabel::None:
         case ToneLabel::Count:    break;
     }
@@ -377,15 +598,20 @@ Triad triadOf(int third, int fifth)
 }
 
 /** Member `m` of `c` as chordNameText names it: a sus chord's third its 2
- *  or 4, any third 3, any fifth 5, a sixth in the seventh's place 6 (7 over
- *  a diminished triad, the °7), a seventh 7, any other member its add…. */
+ *  or 4, any third 3, any fifth 5, a sixth 6 or ♭6 (7 over a diminished
+ *  triad, the °7), beside a seventh 13 or ♭13, a seventh 7, a 9 and an 11
+ *  with their ♭ or ♯, any other member its add…. */
 ToneLabel toneLabelOf(const Chord& c, int m)
 {
     const int iv = c.iv[static_cast<size_t>(m)];
     if (m == Root) return ToneLabel::Root;
+    if (m == Sixth && c.iv[Seventh] >= 0) return iv == 9 ? ToneLabel::Thirteenth : addLabel(iv);
     if (!namedByChord(c, m)) return addLabel(iv);
     if (m == Third) return iv == 2 ? ToneLabel::Second : iv == 5 ? ToneLabel::Fourth : ToneLabel::Third;
     if (m == Fifth) return ToneLabel::Fifth;
+    if (m == Ninth) return addLabel(iv);
+    if (m == Eleventh) return iv == 4 ? ToneLabel::Flat11 : addLabel(iv);
+    if (iv == 8) return ToneLabel::Flat6;
     return iv == 9 && !triadOf(c.iv[Third], c.iv[Fifth]).dim ? ToneLabel::Sixth : ToneLabel::Seventh;
 }
 } // namespace
@@ -400,10 +626,10 @@ std::string chordLabelText(const ChordLabel& l)
     std::string t = l.accidental < 0 ? kFlat : l.accidental > 0 ? kSharp : "";
     t += tr.minor ? kLower[idx] : kUpper[idx];
 
-    // Under Ext = 7 the bare numeral reads as the seventh chord. A heptatonic
-    // degree stacks the scale's 7th step above it, a major sixth on some
-    // (double harmonic iii, Todi VII): named 6 as the strip names it, Em6.
-    // Over a diminished triad that 9 is the °7.
+    // Under Ext the bare numeral reads as the chord Ext makes. Its 7 above a
+    // heptatonic degree is the scale's 7th step above it, a major sixth on
+    // some (double harmonic iii, Todi VII): named 6 as the strip names it,
+    // Em6. Over a diminished triad that 9 is the °7.
     const bool sixth = l.seventh == 9 && !tr.dim;
     // 5 names an open fifth, as in chordNameText; under Ext = 7 a 7 above it
     // is implied as above any bare numeral (the strip names C7no3). A 6 is
@@ -413,19 +639,29 @@ std::string chordLabelText(const ChordLabel& l)
     else if (tr.aug)             t += "+";
     else if (power)              t += "5";
     if (sixth)                   t += "6";
+    // What is missing stands together at the end: no3, no3,7.
+    const char* sep = "no";
+    auto lacks = [&](bool asked, int iv, const char* name) {
+        if (!asked || iv >= 0) return;
+        t += std::string(sep) + name;
+        sep = ",";
+    };
     if (!tr.dim && !tr.aug && !power)
     {
         if (tr.sus)              t += tr.sus == 2 ? "sus2" : "sus4";
         if (tr.alteredFifth)     t += std::string(tr.alteredFifth < 0 ? kFlat : kSharp) + "5";
-        if (tr.noThird || tr.power) t += "no3";
+        lacks(tr.noThird || tr.power, -1, "3");
         // A scale with no fifth above the degree (Hirajoshi ♭III, Iwato ♭II,
         // Ryukyu V, Pelog ♭III) plays root and third only; the bare numeral
         // would read as the full triad.
-        if (tr.noFifth)          t += "no5";
+        lacks(tr.noFifth, -1, "5");
     }
     // A degree the scale has no seventh above (Pent I, Hirajoshi i) plays
     // the root's octave for the motif's 7 (chordToneNote's 7 → R' fallback).
-    if (l.ext7 && l.seventh < 0) t += "no7";
+    lacks(has(l.ext, Ext::T6), l.sixth, "6");
+    lacks(has(l.ext, Ext::T7), l.seventh, "7");
+    lacks(has(l.ext, Ext::T9), l.ninth, "9");
+    lacks(has(l.ext, Ext::T11), l.eleventh, "11");
     return t;
 }
 
@@ -445,32 +681,66 @@ std::string noteNameText(int note)
 std::string chordNameText(const Chord& c)
 {
     static constexpr const char* kHalfDim = "\xc3\xb8";   // charset-ok: UTF-8 in a std::string, decoded as UTF-8 by the UI texts' readers
-    const int third = c.iv[Third], fifth = c.iv[Fifth], seventh = c.iv[Seventh];
+    const int third = c.iv[Third], fifth = c.iv[Fifth];
+    const int ninth = c.iv[Ninth], eleventh = c.iv[Eleventh];
+    // A sixth without a seventh names the chord in its place, beside one it is
+    // a 13.
+    const bool sixthAlone = c.iv[Seventh] < 0;
+    const int seventh    = sixthAlone ? c.iv[Sixth] : c.iv[Seventh];
+    const int thirteenth = sixthAlone ? -1 : c.iv[Sixth];
     const Triad tr = triadOf(third, fifth);
-    const bool hasSeventh = seventh == 9 || seventh == 10 || seventh == 11;
+    const bool hasSeventh = seventh >= 8 && seventh <= 11;
 
     // A member outside the triad / seventh vocabulary, named by the extension
-    // its interval is (the step glyphs name it the same way).
+    // its interval is (the step glyphs name it the same way). Several stand
+    // together: add9,11.
     std::string adds;
-    for (int m = Third; m < kMaxVoices; ++m)
+    auto add = [&adds](ToneLabel l) { adds += (adds.empty() ? "add" : ",") + toneLabelText(l); };
+    for (const int m : { static_cast<int>(Third), static_cast<int>(Fifth), static_cast<int>(sixthAlone ? Sixth : Seventh) })
     {
         const int iv = c.iv[static_cast<size_t>(m)];
-        if (iv > 0 && iv < 12 && !namedByChord(c, m)) adds += "add" + toneLabelText(addLabel(iv));
+        if (iv > 0 && iv < 12 && !namedByChord(c, m)) add(addLabel(iv));
+    }
+
+    // The 7 of the name counts the stack: 9 with the major ninth, 11 with the
+    // perfect eleventh above that, 13 with the major sixth instead. A tone it
+    // does not count is named after it: altered in brackets (E7(♭9)), a plain
+    // one as an add….
+    const bool stacked = seventh == 10 || seventh == 11;
+    const bool counts13 = stacked && ninth == 2 && eleventh < 0 && thirteenth == 9;
+    const char* number = "7";
+    std::string altered;
+    if (stacked && ninth == 2) number = counts13 ? "13" : eleventh == 5 ? "11" : "9";
+    for (const int m : { static_cast<int>(Ninth), static_cast<int>(Eleventh) })
+    {
+        const int iv = c.iv[static_cast<size_t>(m)];
+        const bool plain = iv == (m == Ninth ? 2 : 5);
+        if (iv < 0 || (plain && stacked && ninth == 2)) continue;
+        if (plain || !stacked) add(toneLabelOf(c, m));
+        else                   altered += toneLabelText(toneLabelOf(c, m));
+    }
+    if (thirteenth >= 0 && !counts13)
+    {
+        if (thirteenth == 8 && stacked) altered += toneLabelText(ToneLabel::Flat13);
+        else                            add(toneLabelOf(c, Sixth));
     }
 
     std::string t = pitchClassName(c.rootPc);
     std::string quality = tr.dim ? (seventh == 10 ? kHalfDim : kDegree) : tr.aug ? "+" : tr.minor ? "m" : "";
     t += quality;
-    if (seventh == 10)      t += "7";
-    else if (seventh == 11) t += quality.empty() ? "maj7" : "(maj7)";
+    if (seventh == 10)      t += number;
+    else if (seventh == 11) t += quality.empty() ? std::string("maj") + number : std::string("(maj") + number + ")";
     else if (seventh == 9)  t += tr.dim ? "7" : "6";
     const bool power = tr.power && !hasSeventh && adds.empty();
     if (power)              return t + "5";
     if (tr.sus)             t += tr.sus == 2 ? "sus2" : "sus4";
     if (tr.alteredFifth)    t += std::string("(") + (tr.alteredFifth < 0 ? kFlat : kSharp) + "5)";
+    if (seventh == 8)       t += std::string("(") + kFlat + "6)";
+    if (!altered.empty())   t += "(" + altered + ")";
     t += adds;
-    if (tr.noThird || tr.power) t += "no3";
-    if (tr.noFifth)         t += "no5";
+    const bool noThird = tr.noThird || tr.power;
+    if (noThird)            t += "no3";
+    if (tr.noFifth)         t += noThird ? ",5" : "no5";
     return t;
 }
 
@@ -568,7 +838,11 @@ int soundingMember(const Chord& c, int member, int& octave)
 {
     member = std::clamp(member, 0, kMaxVoices - 1);
     if (c.iv[static_cast<size_t>(member)] >= 0) return member;
+    if (member == Seventh && c.iv[Sixth] >= 0) return Sixth;
     if (member == Seventh) { ++octave; return Root; }
+    if (member == Sixth) return c.iv[Seventh] >= 0 ? static_cast<int>(Seventh) : soundingMember(c, Fifth, octave);
+    if (member == Ninth) return Root;
+    if (member == Eleventh) return soundingMember(c, Third, octave);
     const int other = member == Third ? Fifth : Third;
     return c.iv[static_cast<size_t>(other)] >= 0 ? other : Root;
 }
@@ -579,70 +853,161 @@ int chordToneNote(const Chord& c, int member, int octave, int tonic)
     return clampNote(chordRootNote(c, tonic) + c.iv[static_cast<size_t>(m)] + 12 * octave);
 }
 
+namespace
+{
+/** The chord's tones as a voicing takes them: R 3 5 6 7, each pitch class
+ *  once, and above them what the 9 and the 11 add. */
+struct ChordTones
+{
+    std::array<int, 5> core {};      // ascending by interval above the root
+    std::array<int, 2> tension {};   // 9, 11
+    int numCore = 0, numTension = 0;
+};
+
+ChordTones voicingTones(const Chord& c)
+{
+    ChordTones t;
+    auto taken = [&t](int iv) {
+        return std::find(t.core.begin(), t.core.begin() + t.numCore, iv) != t.core.begin() + t.numCore;
+    };
+    for (const int iv : { c.iv[Root], c.iv[Third], c.iv[Fifth], c.iv[Sixth], c.iv[Seventh] })
+        if (iv >= 0 && !taken(iv)) t.core[static_cast<size_t>(t.numCore++)] = iv;
+    std::sort(t.core.begin(), t.core.begin() + t.numCore);
+    for (const int iv : { c.iv[Ninth], c.iv[Eleventh] })
+        if (iv >= 0 && !taken(iv)) t.tension[static_cast<size_t>(t.numTension++)] = iv;
+    return t;
+}
+
+/** What a voicing `v` costs coming from `prev`: the symmetric nearest-voice
+ *  distance. Common tones cost nothing, the others pay their step to the
+ *  nearest member. */
+long movement(const int* v, int n, const int* prev, int prevCount)
+{
+    auto nearest = [](int note, const int* others, int count) {
+        int d = 1000;
+        for (int k = 0; k < count; ++k) d = std::min(d, std::abs(note - others[k]));
+        return d;
+    };
+    long cost = 0;
+    for (int k = 0; k < n; ++k)         cost += nearest(v[k], prev, prevCount);
+    for (int j = 0; j < prevCount; ++j) cost += nearest(prev[j], v, n);
+    return cost;
+}
+
+/** `iv` in close position from its `inv`-th tone up, as intervals above the
+ *  root (iv ascending within an octave). */
+void closePosition(const int* iv, int n, int inv, int* out)
+{
+    for (int k = 0; k < n; ++k) out[k] = iv[(inv + k) % n] + (inv + k >= n ? 12 : 0);
+}
+
+struct BestVoicing
+{
+    int  notes[kMaxVoices] = {};
+    long cost = std::numeric_limits<long>::max();
+    void offer(const int* v, int n, long c)
+    {
+        if (c >= cost) return;
+        cost = c;
+        std::copy(v, v + n, notes);
+    }
+    int take(int n, int* out) const
+    {
+        for (int k = 0; k < n; ++k) out[k] = clampNote(notes[k]);
+        return n;
+    }
+};
+} // namespace
+
 int voiceChord(const Chord& c, int anchor, const int* prev, int prevCount, int* out)
 {
-    // Distinct pitch classes of the chord, ascending by interval above the root.
-    int ivs[kMaxVoices];
-    int n = 0;
-    for (int m = 0; m < kMaxVoices; ++m)
+    const ChordTones t = voicingTones(c);
+    const int n = t.numCore + t.numTension;
+    BestVoicing best;
+    for (int inv = 0; inv < t.numCore; ++inv)
     {
-        const int iv = c.iv[static_cast<size_t>(m)];
-        if (iv < 0) continue;
-        bool dup = false;
-        for (int k = 0; k < n; ++k) dup = dup || ivs[k] == iv;
-        if (!dup) ivs[n++] = iv;
-    }
-    std::sort(ivs, ivs + n);
+        int v[kMaxVoices];
+        closePosition(t.core.data(), t.numCore, inv, v);
+        // A 9 above a root on top would be a second.
+        if (t.numTension > 0 && t.numCore > 1 && floorMod(v[t.numCore - 1], 12) == 0) continue;
+        const int root = inv == 0 ? 0 : 12;
+        for (int k = t.numCore; k < n; ++k)
+        {
+            const int from = std::max(v[k - 1], root + 12) + 1;
+            v[k] = from + floorMod(t.tension[static_cast<size_t>(k - t.numCore)] - from, 12);
+        }
 
-    int best[kMaxVoices] = {};
-    long bestCost = std::numeric_limits<long>::max();
-    for (int inv = 0; inv < n; ++inv)
-    {
-        const int lowPc = floorMod(c.rootPc + ivs[inv], 12);
+        const int lowIv = v[0];
         for (int low = anchor - 6; low <= anchor + 6; ++low)
         {
-            if (floorMod(low, 12) != lowPc) continue;
-            int v[kMaxVoices];
-            v[0] = low;
-            for (int k = 1; k < n; ++k)
-            {
-                const int pc = floorMod(c.rootPc + ivs[(inv + k) % n], 12);
-                int note = v[k - 1] + 1;
-                while (floorMod(note, 12) != pc) ++note;
-                v[k] = note;
-            }
-            long cost = 0;
-            if (prevCount > 0)
-            {
-                // Symmetric nearest-voice distance: common tones cost nothing,
-                // the others pay their step to the nearest member.
-                for (int k = 0; k < n; ++k)
-                {
-                    int d = 1000;
-                    for (int j = 0; j < prevCount; ++j) d = std::min(d, std::abs(v[k] - prev[j]));
-                    cost += d;
-                }
-                for (int j = 0; j < prevCount; ++j)
-                {
-                    int d = 1000;
-                    for (int k = 0; k < n; ++k) d = std::min(d, std::abs(v[k] - prev[j]));
-                    cost += d;
-                }
-                cost = cost * 64 + std::abs(low - anchor);
-            }
-            else
-            {
-                cost = std::abs(low - anchor) * 8 + inv;
-            }
-            if (cost < bestCost)
-            {
-                bestCost = cost;
-                std::copy(v, v + n, best);
-            }
+            if (floorMod(low - lowIv - c.rootPc, 12) != 0) continue;
+            int notes[kMaxVoices];
+            for (int k = 0; k < n; ++k) notes[k] = v[k] - lowIv + low;
+            best.offer(notes, n, prevCount > 0 ? movement(notes, n, prev, prevCount) * 64 + std::abs(low - anchor)
+                                               : std::abs(low - anchor) * 8 + inv);
         }
     }
-    for (int k = 0; k < n; ++k) out[k] = clampNote(best[k]);
-    return n;
+    return best.take(n, out);
+}
+
+int voiceChordWide(const Chord& c, int anchor, const int* prev, int prevCount, int* out)
+{
+    const ChordTones t = voicingTones(c);
+    const int lowest = anchor - 12, centre = anchor - 6;
+    BestVoicing best;
+
+    // The upper structure (everything, where the chord has neither 9 nor 11).
+    int iv[kMaxVoices];
+    int n = 0;
+    const bool rootBelow = t.numTension > 0;
+    for (int k = rootBelow ? 1 : 0; k < t.numCore; ++k) iv[n++] = t.core[static_cast<size_t>(k)];
+    for (int k = 0; k < t.numTension; ++k)              iv[n++] = t.tension[static_cast<size_t>(k)];
+    std::sort(iv, iv + n);
+    const int voices = n + (rootBelow ? 1 : 0);
+
+    for (int inv = 0; inv < n; ++inv)
+    {
+        int v[kMaxVoices];
+        closePosition(iv, n, inv, v);
+        if (n >= 2) v[n - 2] -= 12;                     // drop 2 …
+        if (n >= (rootBelow ? 5 : 4)) v[n - 4] -= 12;   // … and 4
+        std::sort(v, v + n);
+
+        if (!rootBelow)
+        {
+            for (int low = lowest; low <= anchor; ++low)
+            {
+                if (floorMod(low - v[0] - c.rootPc, 12) != 0) continue;
+                int notes[kMaxVoices];
+                for (int k = 0; k < n; ++k) notes[k] = v[k] - v[0] + low;
+                best.offer(notes, n, prevCount > 0
+                    ? movement(notes, n, prev, prevCount) * 64 + std::abs(low - centre)
+                    : (floorMod(v[0], 12) == 0 ? 0 : 1000 * (inv + 1)) + std::abs(low - centre) * 2 + (low > centre ? 1 : 0));
+            }
+            continue;
+        }
+        // The structure's lowest voice a fourth to a tenth above the root; a 9
+        // or 11 alone, with nothing to open, where its number says.
+        const int up = n == 1 ? 12 + iv[0] : 5 + floorMod(v[0] - 5, 12);
+        // More than an octave of room for the root: where the next one is a
+        // step away the bass mostly goes that step.
+        for (int root = anchor - 15; root <= anchor; ++root)
+        {
+            if (floorMod(root - c.rootPc, 12) != 0) continue;
+            int notes[kMaxVoices];
+            notes[0] = root;
+            for (int k = 0; k < n; ++k) notes[k + 1] = root + up + v[k] - v[0];
+            // Out of reach, or two neighbours a semitone apart (the 9 under a
+            // minor third): only where no inversion is without.
+            const int span = notes[voices - 1] - root;
+            bool cluster = false;
+            for (int k = 1; k < voices; ++k) cluster = cluster || notes[k] - notes[k - 1] == 1;
+            const long travel = prevCount > 0 ? movement(notes, voices, prev, prevCount) + std::abs(root - prev[0])
+                                              : std::abs(root - centre);
+            best.offer(notes, voices, travel * 64 + span + (cluster ? 100000 : 0) + (span > kMaxWideSpan ? 1000000 : 0));
+        }
+    }
+    return best.take(voices, out);
 }
 
 // ─── Motif analysis ────────────────────────────────────────────────────────
@@ -688,21 +1053,37 @@ namespace
 {
 struct HeadOption { std::uint8_t member; std::int8_t octave; float w; };
 
-int headOptions(Part part, bool ext7, HeadOption* out)
+/** Heads are drawn from the root and what Ext has on: the 6, 7, 9 and 11 each
+ *  as often as the others (Lead: as the root). Bass has of them only the 5. */
+int headOptions(Part part, Ext ext, HeadOption* out)
 {
+    int n = 0;
+    auto add = [&](std::uint8_t member, float w) { out[n++] = { member, 0, w }; };
+    auto addUpper = [&](float w) {
+        if (has(ext, Ext::T6))  add(Sixth, w);
+        if (has(ext, Ext::T7))  add(Seventh, w);
+        if (has(ext, Ext::T9))  add(Ninth, w);
+        if (has(ext, Ext::T11)) add(Eleventh, w);
+    };
     switch (part)
     {
         case Part::Bass:
-            out[0] = { Root, 0, 0.65f }; out[1] = { Fifth, 0, 0.25f }; out[2] = { Root, 1, 0.10f };
-            return 3;
+            add(Root, 0.65f);
+            if (has(ext, Ext::T5)) add(Fifth, 0.25f);
+            out[n++] = { Root, 1, 0.10f };
+            return n;
         case Part::Riff:
-            out[0] = { Root, 0, 1.0f }; out[1] = { Third, 0, 1.0f }; out[2] = { Fifth, 0, 1.0f };
-            if (ext7) { out[3] = { Seventh, 0, 1.0f }; return 4; }
-            return 3;
+            add(Root, 1.0f);
+            if (has(ext, Ext::T3)) add(Third, 1.0f);
+            if (has(ext, Ext::T5)) add(Fifth, 1.0f);
+            addUpper(1.0f);
+            return n;
         case Part::Lead:
-            out[0] = { Third, 0, 0.35f }; out[1] = { Fifth, 0, 0.35f }; out[2] = { Root, 0, 0.15f };
-            if (ext7) { out[3] = { Seventh, 0, 0.15f }; return 4; }
-            return 3;
+            if (has(ext, Ext::T3)) add(Third, 0.35f);
+            if (has(ext, Ext::T5)) add(Fifth, 0.35f);
+            add(Root, 0.15f);
+            addUpper(0.15f);
+            return n;
         case Part::Stab:
             out[0] = { Root, 0, 1.0f };
             return 1;
@@ -797,22 +1178,22 @@ bool kindValidAt(Fn fn, const Motif& m, const std::array<bool, kMaxMotifSteps>& 
     {
         const int ph = prevHead(heads, L, s), nh = nextHead(heads, L, s);
         if (ph < 0 || nh < 0) return false;
-        const Chord tonicChord = chordForDegree(0, cfg.scaleType, cfg.scaleRoot, cfg.ext7);
+        const Chord tonicC = tonicChord(cfg);
         const int tonic = tonicNote(partAnchor(m.part), cfg.scaleRoot);
         const auto& a = m.slots[static_cast<size_t>(ph)];
         const auto& b = m.slots[static_cast<size_t>(nh)];
-        const int na = chordToneNote(tonicChord, a.member, a.octave, tonic);
-        const int nb = chordToneNote(tonicChord, b.member, b.octave, tonic);
+        const int na = chordToneNote(tonicC, a.member, a.octave, tonic);
+        const int nb = chordToneNote(tonicC, b.member, b.octave, tonic);
         return scaleDistance(na, nb, scaleMask(cfg.scaleType, cfg.scaleRoot)) >= 2;
     }
     return true;
 }
 
-void drawHead(Slot& slot, Part part, bool ext7, std::uint32_t seed, int key, int salt,
+void drawHead(Slot& slot, Part part, Ext ext, std::uint32_t seed, int key, int salt,
               int excludeMember = -1, int excludeOctave = 0)
 {
-    HeadOption opts[4];
-    const int n = headOptions(part, ext7, opts);
+    HeadOption opts[kMaxVoices];
+    const int n = headOptions(part, ext, opts);
     float total = 0.0f;
     for (int i = 0; i < n; ++i)
     {
@@ -929,7 +1310,7 @@ void assignFunctions(Motif& m, const Config& cfg, const Motif* keep)
         else
         {
             sl.slide = false;
-            drawHead(sl, m.part, cfg.ext7, m.seed, t16, 1);
+            drawHead(sl, m.part, cfg.ext, m.seed, t16, 1);
         }
     }
     if (m.part == Part::Bass)
@@ -1054,7 +1435,11 @@ void evolveOnce(Motif& m, const Config& cfg, int phrase)
     computeHeads(m, heads);
     const int locked = m.part == Part::Bass ? firstHead(heads, L) : -1;
 
-    const int changes = std::max(1, static_cast<int>(std::lround(cfg.evolve * static_cast<float>(np) / 4.0f)));
+    // At Evolve 1 a quarter of the pulses, at least one. What is left over a
+    // whole number is the chance of one more, drawn per phrase.
+    const float share = cfg.evolve * std::max(1.0f, static_cast<float>(np) / 4.0f);
+    int changes = static_cast<int>(share);
+    if (hash01(m.seed, phrase, 0, 0xE6) < share - static_cast<float>(changes)) ++changes;
     for (int c = 0; c < changes; ++c)
     {
         int idx = static_cast<int>(hashU32(m.seed, phrase, c, 0xE7) % static_cast<std::uint32_t>(np));
@@ -1070,7 +1455,7 @@ void evolveOnce(Motif& m, const Config& cfg, int phrase)
             if (sl.fn != Fn::ChordTone) { sl.fn = Fn::ChordTone; sl.member = Root; sl.octave = 0; }
             if (hash01(m.seed, phrase, c, 0xE8) < 2.0f / 3.0f)
             {
-                drawHead(sl, m.part, cfg.ext7, m.seed, phrase, 0xE900 + s, sl.member, sl.octave);
+                drawHead(sl, m.part, cfg.ext, m.seed, phrase, 0xE900 + s, sl.member, sl.octave);
             }
             else if (m.part == Part::Bass)
             {
@@ -1105,7 +1490,7 @@ bool sameMotifInputs(const Config& a, const Config& b)
     // assignFunctions, drawHead, drawKind), plus the phrase length that
     // numbers the phrases. Evolve is the caller's: the scheduler latches it.
     return a.part == b.part && a.len == b.len && a.stepsPerBar == b.stepsPerBar
-        && a.pulses == b.pulses && a.rotation == b.rotation && a.ext7 == b.ext7
+        && a.pulses == b.pulses && a.rotation == b.rotation && a.ext == b.ext
         && a.scaleType == b.scaleType && a.scaleRoot == b.scaleRoot
         && phraseBarsOf(a) == phraseBarsOf(b);
 }
@@ -1342,7 +1727,7 @@ Tone secondTone(const LineCtx& x, const Chord& ch)
 {
     const int root = chordToneNote(ch, Root, 0, x.tonic);
     const int d = scaleStep(root, 1, x.mask) - root;
-    for (int member = Third; member <= Seventh; ++member)
+    for (int member = Third; member < kMaxVoices; ++member)
         if (ch.iv[static_cast<size_t>(member)] == d) return toneOfMember(member);
     return Tone::Second;
 }
@@ -1929,29 +2314,50 @@ void emitChords(BarRender& out, const OnsetList& l, const int* voicing, int nv,
 }
 } // namespace
 
+namespace
+{
+/** Chord + is a wide voicing; every other one is close, Stab's always. */
+auto voicerOf(const Config& cfg)
+{
+    return cfg.layer == Layer::ChordPlus && cfg.part != Part::Stab ? &voiceChordWide : &voiceChord;
+}
+} // namespace
+
 int voicingForBar(const Config& cfg, int bar, int anchor, int* out)
 {
-    std::array<int, 4> deg {};
-    const int n = cfg.harm == Harm::Chords ? activeChordSlots(cfg, deg) : 0;
-    if (n == 0)
+    const Progression p(cfg);
+    const auto voice = voicerOf(cfg);
+    if (p.tonicOnly())
     {
-        const Chord c = chordForDegree(0, cfg.scaleType, cfg.scaleRoot, cfg.ext7);
-        return voiceChord(c, anchor, nullptr, 0, out);
+        return voice(tonicChord(cfg), anchor, nullptr, 0, out);
     }
-    const int idx = floorMod(floorDiv(bar, std::max(1, cfg.chordRateBars)), n);
+    const int n = p.period();
+    const int idx = floorMod(floorDiv(bar, p.gridBars()), n);
     int prev[kMaxVoices];
-    int nv = voiceChord(chordForDegree(deg[0], cfg.scaleType, cfg.scaleRoot, cfg.ext7),
-                        anchor, nullptr, 0, prev);
-    // One full lap, then on to idx in the second: the voicing at idx is then
-    // independent of where playback started.
-    for (int j = 1; j <= n + idx; ++j)
+    int nv = voice(p.chord(0), anchor, nullptr, 0, prev);
+    auto lead = [&](int at)
     {
+        if (!p.begins(at)) return;   // the chord goes on
         int cur[kMaxVoices];
-        const Chord c = chordForDegree(deg[static_cast<size_t>(j % n)], cfg.scaleType, cfg.scaleRoot, cfg.ext7);
-        const int nc = voiceChord(c, anchor, prev, nv, cur);
-        std::copy(cur, cur + nc, prev);
-        nv = nc;
+        nv = voice(p.chord(at), anchor, prev, nv, cur);
+        std::copy(cur, cur + nv, prev);
+    };
+    // One full lap, then on to idx in the second: the voicing at idx is then
+    // independent of where playback started. A wide loop laps on until a lap
+    // starts as the one before did, so that its first chord follows from its
+    // last: within six, but for one loop in 60 that takes two or three laps to
+    // come round. The close ones settle in one but for a few, which play as
+    // they always have; with B slots, which no old patch has, they lap on too.
+    const int laps = voice == &voiceChordWide || p.hasB() ? 6 : 1;
+    for (int lap = 0; lap < laps; ++lap)
+    {
+        int start[kMaxVoices];
+        const int ns = nv;
+        std::copy(prev, prev + nv, start);
+        for (int k = 1; k <= n; ++k) lead(k);
+        if (ns == nv && std::equal(prev, prev + nv, start)) break;
     }
+    for (int k = 1; k <= idx; ++k) lead(k);
     std::copy(prev, prev + nv, out);
     return nv;
 }
@@ -1998,7 +2404,7 @@ void renderBar(const RenderInput& in, BarRender& out)
     int nv = 0;
     if (m.part == Part::Stab)
     {
-        nv = in.keys ? voiceChord(in.keysChord, partAnchor(Part::Stab), in.prevVoicing, in.prevVoicingCount, voicing)
+        nv = in.keys ? voicerOf(cfg)(in.keysChord, partAnchor(Part::Stab), in.prevVoicing, in.prevVoicingCount, voicing)
                      : voicingForBar(cfg, in.bar, partAnchor(Part::Stab), voicing);
         for (int i = 0; i < line.n; ++i) line.a[static_cast<size_t>(i)].note = voicing[0];
         emitChords(out, line, voicing, nv, -1, true, 0, cfg.transpose, 1.0f);
@@ -2028,10 +2434,10 @@ void renderBar(const RenderInput& in, BarRender& out)
             for (int i = 0; i < dbl.n; ++i) dbl.a[static_cast<size_t>(i)].note += octaveShift;
             emitLine(out, dbl, 5, Line::Main, cfg.transpose, kLayerVel);
         }
-        else if (cfg.layer == Layer::Chord)
+        else if (cfg.layer == Layer::Chord || cfg.layer == Layer::ChordPlus)
         {
             const int anchor = m.part == Part::Lead ? 48 : 60;
-            nv = in.keys ? voiceChord(in.keysChord, anchor, in.prevVoicing, in.prevVoicingCount, voicing)
+            nv = in.keys ? voicerOf(cfg)(in.keysChord, anchor, in.prevVoicing, in.prevVoicingCount, voicing)
                          : voicingForBar(cfg, in.bar, anchor, voicing);
             OnsetList hits;
             for (int i = 0; i < line.n; ++i)

@@ -92,8 +92,10 @@
     X(genMutation)     X(genRange)     X(genFixSteps)     X(genFixPulses) \
     X(genFixRotation)     X(genFixMutation)     X(scaleRoot)     X(scaleType) \
     X(phrHarm)     X(phrChord1)     X(phrChord2)     X(phrChord3) \
-    X(phrChord4)     X(phrChordRate)     X(phrExt7)     X(phrBars) \
-    X(phrForm) \
+    X(phrChord4)     X(phrChordB1)     X(phrChordB2)     X(phrChordB3) \
+    X(phrChordB4)     X(phrChordRate)     X(phrExt3)     X(phrExt5) \
+    X(phrExt6)     X(phrExt7)     X(phrExt9)     X(phrExt11) \
+    X(phrBars)     X(phrForm) \
     X(genFieldMode)     X(genFieldRate)     X(genFieldCenterPc)     X(genFieldPivot) \
     X(genCoordinationMode)     X(genCoordinationCap)     X(genRole)     X(genOctave) \
     X(genDivMult)     X(genDominance)     X(gen2Enable)     X(gen2Role) \
@@ -117,7 +119,8 @@
     X(lroP1a)     X(lroP1b)     X(lroP1c)     X(lroP1d) \
     X(lroP2a)     X(lroP2b)     X(lroP2c)     X(lroP2d) \
     X(lroP3a)     X(lroP3b)     X(lroP3c)     X(lroP3d) \
-    X(lroLvl1)     X(lroLvl2)     X(lroLvl3)
+    X(lroLvl1)     X(lroLvl2)     X(lroLvl3) \
+    X(gen2Velocity)     X(gen3Velocity)     X(gen4Velocity)     X(gen5Velocity)
 
 struct ParamCache
 {
@@ -147,7 +150,7 @@ struct ParamCache
 
     /** What each phrase part has of its own (PID::phrParts), by PhrPart. */
     struct PhrPartPtrs {
-        ParamHandoff::Ref on, layer, slide, len, pulses, rotation, variation, evolve;
+        ParamHandoff::Ref on, layer, slide, len, pulses, rotation, variation, evolve, octave, velocity;
     };
     PhrPartPtrs phrPart[PhrPart::kCount];
 
@@ -161,7 +164,8 @@ struct ParamCache
         {
             const auto& id = PID::phrParts[i];
             phrPart[i] = { h.ref(id.on), h.ref(id.layer), h.ref(id.slide), h.ref(id.len),
-                           h.ref(id.pulses), h.ref(id.rotation), h.ref(id.variation), h.ref(id.evolve) };
+                           h.ref(id.pulses), h.ref(id.rotation), h.ref(id.variation), h.ref(id.evolve),
+                           h.ref(id.octave), h.ref(id.velocity) };
         }
 
         for (int i = 0; i < kNumModEnvs; ++i)
